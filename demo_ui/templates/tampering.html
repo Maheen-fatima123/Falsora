@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <h3>Tampering Forensic Signals</h3>
+  <p>Uses <code>falsora_ai.engine_66.tampering.ela.compute_ela_map</code> and
+     <code>residual.compute_residual_map</code> — the two signals
+     <code>TamperingCNN</code> will be trained to read once M4's training
+     loop is built. <strong>No trained model runs here</strong>, only the
+     signal computation.</p>
+
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+  <form method="post" enctype="multipart/form-data">
+    <input type="file" name="photo" accept="image/*" required>
+    <br><button type="submit">Compute signals</button>
+  </form>
+</div>
+
+{% if result %}
+<div class="card">
+  <h3>Result</h3>
+  <div class="imgs">
+    <figure>
+      <img class="result" src="{{ url_for('static', filename='uploads/' + result.original) }}">
+      <figcaption>Original upload</figcaption>
+    </figure>
+    <figure>
+      <img class="result" src="{{ url_for('static', filename='uploads/' + result.ela) }}">
+      <figcaption>ELA map (contrast-stretched for display)</figcaption>
+    </figure>
+    <figure>
+      <img class="result" src="{{ url_for('static', filename='uploads/' + result.residual) }}">
+      <figcaption>Noise-residual map (contrast-stretched for display)</figcaption>
+    </figure>
+  </div>
+  <table>
+    <tr><th>ELA mean intensity (raw)</th><td>{{ result.ela_mean }}</td></tr>
+    <tr><th>Residual mean magnitude (raw)</th><td>{{ result.residual_mean }}</td></tr>
+    <tr><th>ELA resave quality</th><td>{{ result.ela_quality }}</td></tr>
+    <tr><th>ELA gain</th><td>{{ result.ela_gain }}</td></tr>
+  </table>
+  <p style="font-size:0.85em;color:#666;">
+    These numbers describe the image's compression history and noise pattern only.
+    They are not, by themselves, a fake/tampered verdict — that judgment is what
+    <code>TamperingCNN</code> will learn to make once trained on CASIA v2.0.
+  </p>
+</div>
+{% endif %}
+{% endblock %}

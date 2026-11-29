@@ -100,6 +100,10 @@ mlruns/
 .DS_Store
 Thumbs.db
 
+# ---- demo_ui generated artefacts (regenerated on every demo run) ----
+demo_ui/static/uploads/*
+!demo_ui/static/uploads/.gitkeep
+
 # ---- Explicit keeps ----
 !.gitkeep
 !manifests/.gitkeep
