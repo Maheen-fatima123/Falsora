@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}Falsora AI Demo{% endblock %}</title>
+  <style>
+    body { font-family: -apple-system, Segoe UI, Arial, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #1a1a1a; }
+    header { margin-bottom: 24px; }
+    header h1 { margin-bottom: 4px; }
+    header p { color: #555; margin-top: 0; }
+    nav a { margin-right: 16px; text-decoration: none; color: #2255aa; font-weight: 600; }
+    nav a.active { color: #111; border-bottom: 2px solid #111; }
+    .banner { background: #fff6e0; border: 1px solid #e0c477; padding: 10px 14px; border-radius: 6px; font-size: 0.9em; margin-bottom: 20px; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+    .error { background: #fdecea; border: 1px solid #e57373; color: #8b0000; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
+    img.result { max-width: 260px; border: 1px solid #ccc; border-radius: 6px; margin: 6px 10px 6px 0; }
+    .imgs { display: flex; flex-wrap: wrap; }
+    .imgs figure { margin: 0 16px 16px 0; text-align: center; }
+    figcaption { font-size: 0.85em; color: #555; margin-top: 4px; }
+    table { border-collapse: collapse; margin-top: 10px; }
+    td, th { border: 1px solid #ddd; padding: 6px 12px; text-align: left; font-size: 0.9em; }
+    input[type=file] { margin: 10px 0; }
+    button { background: #222; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-size: 0.95em; }
+    button:hover { background: #444; }
+    .state-ok { color: #1a7a1a; font-weight: bold; }
+    .state-watch { color: #b8860b; font-weight: bold; }
+    .state-high_risk { color: #b00020; font-weight: bold; }
+    .state-insufficient_data { color: #888; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Falsora — AI Engine Demo</h1>
+    <p>Internal tool to show what's built so far. Not the real product UI (that's module 6.9, Ujala's).</p>
+    <nav>
+      <a href="/" class="{{ 'active' if active=='home' }}">Overview</a>
+      <a href="/face" class="{{ 'active' if active=='face' }}">Face Detection</a>
+      <a href="/tampering" class="{{ 'active' if active=='tampering' }}">Tampering Signals</a>
+      <a href="/rolling" class="{{ 'active' if active=='rolling' }}">Live Rolling Score</a>
+    </nav>
+  </header>
+  {% block content %}{% endblock %}
+</body>
+</html>

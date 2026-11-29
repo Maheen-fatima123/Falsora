@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="banner">
+  <strong>Honest status:</strong> no deepfake or tampering classifier has been trained yet
+  (that's M3 and the rest of M4). This demo only exercises pipeline stages that are
+  genuinely working right now — it does not show a fake/real probability from any model.
+</div>
+
+<div class="card">
+  <h3>1. Face Detection &amp; Crop <span style="color:#1a7a1a">(M1 — done)</span></h3>
+  <p>Upload a photo. Runs the same MTCNN detector and margin-crop logic used by the
+     extraction pipeline and the future live path, so you see exactly what the model
+     will eventually be trained/served on.</p>
+  <a href="/face">Try it &rarr;</a>
+</div>
+
+<div class="card">
+  <h3>2. Tampering Forensic Signals <span style="color:#1a7a1a">(M4 signals — done; classifier not trained)</span></h3>
+  <p>Upload a photo. Computes the Error Level Analysis map and the noise-residual map —
+     the two real signals the tampering model will read, once it's trained on CASIA v2.0.</p>
+  <a href="/tampering">Try it &rarr;</a>
+</div>
+
+<div class="card">
+  <h3>3. Live Rolling Score &amp; HIGH-RISK Alert <span style="color:#1a7a1a">(M8 — done)</span></h3>
+  <p>No model needed here — this module is pure math over a 5-frame sliding window.
+     Manually push fake "frame scores" and watch the rolling authenticity and alert
+     state update exactly as it would during a live session.</p>
+  <a href="/rolling">Try it &rarr;</a>
+</div>
+{% endblock %}
