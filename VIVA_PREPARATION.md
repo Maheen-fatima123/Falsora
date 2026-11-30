@@ -207,10 +207,16 @@ Case event (upload / pipeline / assign / flag / fail)
 
 ## Q9. Are analytics hardcoded or connected to real cases?
 
-**Honest answer for viva: both exist — the dashboard page you open is still mock.**
+**Connected to real cases.** The page calls `GET /api/analytics/dashboard`, which calculates everything from Postgres.
 
-| Piece | Status |
-|-------|--------|
+- Filters: date range, status, risk. Exports: CSV and PDF.
+- Statistics: risk, status, forgery types, pipeline, reviewer performance, AI/reviewer agreement.
+- History: `AnalyticsSnapshot` rows (daily, weekly, monthly), refreshed hourly.
+- Access: `analytics:read` (Reviewer and Admin). Reviewers see only their own performance.
+
+**Viva line:** "Analytics are live aggregates from the cases table. Agreement with reviewers is not model accuracy, because reviewers mostly see flagged cases."
+
+-------|--------|
 | **`frontend/app/dashboard/analytics/page.tsx`** | **Hardcoded mock arrays** (`monthlyTrendData`, fake “14,290 scanned”, etc.) + Recharts. Does **not** call the API today. |
 | **`GET /api/analytics/dashboard`** in core-api | **Live** Prisma aggregates: `total_cases`, `by_status`, `by_risk_level`, 7-day `daily_trend`, `avg_trust_score` from real `cases` table. |
 | Admin overview / cases list | Connected to real DB (with demo fallback only if cases table empty). |

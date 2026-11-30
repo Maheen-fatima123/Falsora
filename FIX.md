@@ -17,8 +17,25 @@ Showcase set: **6.1 · 6.2 · 6.3 · 6.6 · 6.7 · 6.8 · 6.9 · 6.10**
 | 6.8 Decision Intelligence | **Done (batch 1)** | Low/Med/High + rule_trace + local fallback |
 | 6.9 Orchestration | **Done (batch 1)** | VerificationJob stages + timeout + step UI |
 | 6.10 Forensic Report | **Done (batch 1)** | Falsora PDF + Grad-CAM + DB-linked Report |
+| 6.11 Reporting & Analytics | **Done** | Real data, filters, exports, history |
 | 6.12 Notification & Alert | **Done** | Live trigger still to be called by 6.13/6.14 |
 | 6.15 Stream Quality | **Done** | Bitrate/loss and 6.16 hand-off wait for 6.14 |
+
+---
+
+## 6.11 Reporting & Analytics
+
+### Gaps addressed (2026-11-30)
+
+1. **Real data** - every placeholder number removed from the page.
+2. **Bugs** - Pending count, merged old/new risk names, days without cases.
+3. **Statistics** - forgery types, pipeline, AI/reviewer agreement, reviewer performance.
+4. **Filters** - date range (viewer's time zone), status, risk.
+5. **Exports** - CSV (one row per case) and PDF summary.
+6. **History** - daily/weekly/monthly `AnalyticsSnapshot` rows, refreshed hourly.
+7. **Security** - `analytics:read` required; reviewers see only their own performance and cases.
+
+Live sessions are excluded (not analysed yet). No schema change. Tests: `bun run test`.
 
 ---
 
