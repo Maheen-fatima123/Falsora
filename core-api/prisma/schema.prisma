@@ -24,6 +24,7 @@ model User {
   assignedCases Case[]    @relation("CaseReviewer")
   auditLogs     AuditLog[]
   notifications Notification[]
+  notificationPreference NotificationPreference?
 
   @@map("users")
 }
@@ -100,6 +101,7 @@ model Case {
   jobs              VerificationJob[]
   reports           Report[]
   streamSessions    StreamSession[]
+  notifications     Notification[]
 
   @@map("cases")
 }
@@ -290,14 +292,33 @@ model AnalyticsSnapshot {
 model Notification {
   id        String   @id @default(uuid())
   userId    String   @map("user_id")
+  caseId    String?  @map("case_id") // Cleared (not deleted) when the case is deleted
   type      String
+  severity  String   @default("info") // info | success | warning | critical
   message   String
   isRead    Boolean  @default(false) @map("is_read")
   createdAt DateTime @default(now()) @map("created_at")
 
   userRef   User     @relation(fields: [userId], references: [id])
+  caseRef   Case?    @relation(fields: [caseId], references: [id], onDelete: SetNull)
 
+  @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@index([caseId])
   @@map("notifications")
+}
+
+/// Per-user delivery settings. No row means the defaults below.
+model NotificationPreference {
+  userId           String   @id @map("user_id")
+  emailEnabled     Boolean  @default(false) @map("email_enabled")
+  emailMinSeverity String   @default("critical") @map("email_min_severity") // info | success | warning | critical
+  mutedTypes       String[] @default([]) @map("muted_types")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  userRef          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
 }
 
 // -----------------------------------------------------------------------------

@@ -17,6 +17,24 @@ Showcase set: **6.1 · 6.2 · 6.3 · 6.6 · 6.7 · 6.8 · 6.9 · 6.10**
 | 6.8 Decision Intelligence | **Done (batch 1)** | Low/Med/High + rule_trace + local fallback |
 | 6.9 Orchestration | **Done (batch 1)** | VerificationJob stages + timeout + step UI |
 | 6.10 Forensic Report | **Done (batch 1)** | Falsora PDF + Grad-CAM + DB-linked Report |
+| 6.12 Notification & Alert | **Done** | Live trigger still to be called by 6.13/6.14 |
+
+---
+
+## 6.12 Notification & Alert
+
+### Gaps addressed (2026-11-30)
+
+1. **Events** - reviewer decisions, reassignment, archive, reopen, delete, admin high-risk and pipeline-failure alerts.
+2. **Bugs** - duplicate CASE_FLAGGED removed, submit and assignment wording fixed.
+3. **Security** - read/delete limited to the owner; `case-event` is administrator only.
+4. **UI** - 10 s polling, unread badge, critical pop-up, filters, paging, delete, mark all read, open case.
+5. **Delivery** - saved severity, per-user preferences, optional SMTP email.
+6. **Live** - `POST /api/streams/:id/alerts` and `notifyLiveAlert()`; nothing calls them until 6.13-6.16 are wired up.
+
+### Apply
+
+In `core-api`: `bun install`, `npx prisma db push`, `npx prisma generate`, then hard-restart core-api, decision-engine and frontend.
 
 ---
 
