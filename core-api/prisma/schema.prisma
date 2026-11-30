@@ -263,7 +263,10 @@ model Report {
   id          String   @id @default(uuid())
   caseId      String   @map("case_id")
   generatedBy String   @map("generated_by")
-  pdfUrl      String   @map("pdf_url")
+  pdfUrl      String   @map("pdf_url") // file name in private/reports, not a public URL
+  reportNumber String? @unique @map("report_number")
+  version     Int      @default(1)
+  sha256      String?  // of the PDF; null for reports made before this was recorded
   generatedAt DateTime @default(now()) @map("generated_at")
 
   caseRef     Case     @relation(fields: [caseId], references: [id])
