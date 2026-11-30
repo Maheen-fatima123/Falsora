@@ -2,20 +2,31 @@
  * Module 6.9 — Verification Orchestration
  *
  * Sequences: upload → fingerprint → integrity → forgery AI → trust decision
- * → case status / verdict → optional reviewer assign. Tracks VerificationJob
- * stages so the UI can show real pipeline progress.
+ * → case status / verdict → optional reviewer assign.
+ *
+ * The VerificationJob table is the queue, so work survives a restart:
+ *  - A worker claims a job by writing its own runToken. Every later write checks
+ *    that token, so a run that timed out or was replaced can't change anything.
+ *  - Temporary failures go back to PENDING and are tried again.
+ *  - A sweep picks up jobs whose worker stopped sending heartbeats.
  */
 
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { prisma } from "../db";
 import { appendAuditLog } from "../utils/audit";
 import { autoAssignReviewer } from "../utils/autoAssign";
-import { notifyAdmins, notifyCaseEvent } from "../utils/notify";
-import { verdictConfidence, verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
+import { accessModeForAuthorRole } from "../utils/caseAccess";
 import {
+  mediaFile,
   publishEvidenceFile,
   publishExplanationArtifacts,
 } from "../utils/evidenceAssets";
-import { analyzeForgery } from "./aiEngine";
+import { notifyAdmins, notifyCaseEvent } from "../utils/notify";
+import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
+import { verdictConfidence, verdictFromRisk } from "../utils/verdicts";
+import { analyzeForgery, type ForgeryAnalysis } from "./aiEngine";
 import { decideCase, getTrustScore } from "./decisionEngine";
 
 export const PIPELINE_STAGES = [
@@ -28,7 +39,22 @@ export const PIPELINE_STAGES = [
 
 export type PipelineStage = (typeof PIPELINE_STAGES)[number];
 
-const PIPELINE_TIMEOUT_MS = Number(process.env.VERIFICATION_TIMEOUT_MS) || 90_000;
+const setting = (name: string, fallback: number) => Number(process.env[name]) || fallback;
+
+export const MAX_ATTEMPTS = 3;
+const ATTEMPT_TIMEOUT_MS = setting("VERIFICATION_TIMEOUT_MS", 90_000);
+/** Waits 1x then 4x this long before the second and third attempt. */
+const RETRY_BASE_MS = setting("VERIFICATION_RETRY_BASE_MS", 2_000);
+const CONCURRENCY = setting("VERIFICATION_CONCURRENCY", 2);
+/** A running job with no heartbeat for this long has lost its worker. */
+const STALE_MS = setting("VERIFICATION_STALE_MS", 60_000);
+const HEARTBEAT_MS = STALE_MS / 6;
+const SWEEP_MS = setting("VERIFICATION_SWEEP_MS", 30_000);
+/**
+ * Servers may share a database but not a disk, so a job whose image isn't here
+ * is left for the server that has it, and only given up on after this long.
+ */
+const MISSING_FILE_GRACE_MS = 60 * 60 * 1000;
 
 export function stageProgress(stage: string | null | undefined, status?: string | null): number {
   if (status === "COMPLETED") return 100;
@@ -39,343 +65,538 @@ export function stageProgress(stage: string | null | undefined, status?: string 
   return Math.min(92, Math.round(((idx + 1) / PIPELINE_STAGES.length) * 88));
 }
 
+/** Upload already did the first stages; the worker starts at the AI analysis. */
 export async function createVerificationJob(caseId: string, mediaId: string) {
   return prisma.verificationJob.create({
+    data: { caseId, mediaId, status: "PENDING", stage: "INTEGRITY" },
+  });
+}
+
+/** Worth trying again: the same job may succeed later. */
+class RetryableError extends Error {}
+/** Another worker owns the job now, or it was deleted. Stop without a trace. */
+class ClaimLostError extends Error {}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error || "Unknown error");
+}
+
+const JOB_INCLUDE = {
+  caseRef: { include: { author: { select: { role: { select: { name: true } } } } } },
+  mediaRef: { include: { fingerprints: true, sourceMetadata: true } },
+} as const;
+
+function loadJob(id: string) {
+  return prisma.verificationJob.findUnique({ where: { id }, include: JOB_INCLUDE });
+}
+
+type Job = NonNullable<Awaited<ReturnType<typeof loadJob>>>;
+
+// ---------------------------------------------------------------------------
+// Queue
+// ---------------------------------------------------------------------------
+
+const waiting: string[] = [];
+const running = new Set<string>();
+
+/** Run a job as soon as a worker is free. Safe to call more than once. */
+export function enqueueVerification(jobId: string): void {
+  if (running.has(jobId) || waiting.includes(jobId)) return;
+  waiting.push(jobId);
+  pump();
+}
+
+function pump(): void {
+  while (running.size < CONCURRENCY && waiting.length > 0) {
+    const jobId = waiting.shift()!;
+    running.add(jobId);
+    void processJob(jobId)
+      .catch((err) => console.error(`[6.9] Job ${jobId}:`, errorText(err)))
+      .finally(() => {
+        running.delete(jobId);
+        pump();
+      });
+  }
+}
+
+/** Take ownership of a waiting or abandoned job. Null if someone else has it. */
+async function claim(jobId: string): Promise<{ job: Job; token: string } | null> {
+  const token = crypto.randomUUID();
+  const { count } = await prisma.verificationJob.updateMany({
+    where: {
+      id: jobId,
+      OR: [
+        { status: "PENDING" },
+        { status: "PROCESSING", updatedAt: { lt: new Date(Date.now() - STALE_MS) } },
+      ],
+    },
     data: {
-      caseId,
-      mediaId,
       status: "PROCESSING",
-      stage: "UPLOAD",
+      runToken: token,
+      attempts: { increment: 1 },
+      nextAttemptAt: null,
     },
   });
+  if (count === 0) return null;
+  const job = await loadJob(jobId);
+  return job && { job, token };
 }
 
-export async function updateJobStage(
+/** Update the job only while this run still owns it. */
+async function updateOwned(
   jobId: string,
-  stage: PipelineStage,
-  status: "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED" = "PROCESSING",
-  errorLog?: string | null
-) {
-  return prisma.verificationJob.update({
-    where: { id: jobId },
-    data: {
-      stage,
-      status,
-      ...(errorLog !== undefined ? { errorLog } : {}),
-    },
+  token: string,
+  data: { stage?: PipelineStage; updatedAt?: Date }
+): Promise<void> {
+  const { count } = await prisma.verificationJob.updateMany({
+    where: { id: jobId, runToken: token, status: "PROCESSING" },
+    data,
   });
+  if (count === 0) throw new ClaimLostError();
 }
 
-async function failPipeline(opts: {
-  jobId: string;
-  caseId: string;
-  caseTitle: string;
-  userId: string;
-  error: unknown;
-}) {
-  const msg =
-    opts.error instanceof Error ? opts.error.message : String(opts.error || "Unknown error");
-  console.error(`[6.9] Pipeline failed for ${opts.caseId}:`, msg);
+async function processJob(jobId: string): Promise<void> {
+  const claimed = await claim(jobId);
+  if (!claimed) return;
+  const { job, token } = claimed;
 
-  try {
-    await updateJobStage(opts.jobId, "DECISION", "FAILED", msg.slice(0, 2000));
-  } catch {
-    /* ignore */
+  // Counts crashes as well as failures, so one bad image can't restart forever
+  if (job.attempts > MAX_ATTEMPTS) {
+    await failJob(job, token, job.errorLog || "The analysis stopped unexpectedly too many times.");
+    return;
   }
 
-  try {
-    await prisma.case.update({
-      where: { id: opts.caseId },
-      data: {
-        status: "Flagged",
-        riskLevel: "High",
-      },
+  const abort = new AbortController();
+  const heartbeat = setInterval(() => {
+    updateOwned(jobId, token, { updatedAt: new Date() }).catch((err) => {
+      if (err instanceof ClaimLostError) abort.abort(err);
     });
-  } catch {
-    /* ignore */
+  }, HEARTBEAT_MS);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new RetryableError(`Analysis timed out after ${ATTEMPT_TIMEOUT_MS} ms`);
+        abort.abort(error);
+        reject(error);
+      }, ATTEMPT_TIMEOUT_MS);
+    });
+    await Promise.race([runAttempt(job, token, abort.signal), timeout]);
+  } catch (error) {
+    if (error instanceof ClaimLostError || abort.signal.reason instanceof ClaimLostError) return;
+    // Either call rotates or clears the token, so this run can no longer write
+    if (job.attempts < MAX_ATTEMPTS) await retryLater(job, token, errorText(error));
+    else await failJob(job, token, errorText(error));
+  } finally {
+    clearTimeout(timer);
+    clearInterval(heartbeat);
   }
+}
 
-  await appendAuditLog({
-    caseId: opts.caseId,
-    userId: opts.userId,
-    action: "PIPELINE_FAILED",
-    metadataJson: { error: msg.slice(0, 500), orchestrator: "6.9" },
+async function retryLater(job: Job, token: string, reason: string): Promise<void> {
+  const delay = RETRY_BASE_MS * 4 ** (job.attempts - 1);
+  console.warn(`[6.9] ${job.caseId}: attempt ${job.attempts} failed, retrying in ${delay} ms: ${reason}`);
+  const { count } = await prisma.verificationJob.updateMany({
+    where: { id: job.id, runToken: token, status: "PROCESSING" },
+    data: {
+      status: "PENDING",
+      runToken: null,
+      nextAttemptAt: new Date(Date.now() + delay),
+      errorLog: `Attempt ${job.attempts} of ${MAX_ATTEMPTS}: ${reason}`.slice(0, 2000),
+    },
   });
+  // If the server stops before this fires, the sweep finds the job instead
+  if (count > 0) setTimeout(() => enqueueVerification(job.id), delay).unref();
+}
 
-  await notifyCaseEvent({
-    event: "ANALYSIS_FAILED",
-    caseId: opts.caseId,
-    caseTitle: opts.caseTitle,
-    targetUserId: opts.userId,
-  });
+/** Give up: send the case to a person. No AI evidence means Medium, never High. */
+async function failJob(job: Job, token: string | null, reason: string): Promise<void> {
+  console.error(`[6.9] Pipeline failed for ${job.caseId}: ${reason}`);
+  const flagged = await prisma.$transaction(
+    async (tx) => {
+      const owned = await tx.verificationJob.updateMany({
+        where: {
+          id: job.id,
+          status: { in: ["PENDING", "PROCESSING"] },
+          ...(token ? { runToken: token } : {}),
+        },
+        data: { status: "FAILED", runToken: null, nextAttemptAt: null, errorLog: reason.slice(0, 2000) },
+      });
+      if (owned.count === 0) return null;
+      const moved = await tx.case.updateMany({
+        // A person may have decided meanwhile; their status stays
+        where: { id: job.caseId, status: "Analyzing" },
+        data: { status: "Flagged", riskLevel: "Medium" },
+      });
+      return moved.count > 0;
+    },
+    { timeout: 15_000 }
+  );
+  if (flagged === null) return;
 
+  const { caseId, caseRef } = job;
+  if (caseRef.createdBy) {
+    await appendAuditLog({
+      caseId,
+      userId: caseRef.createdBy,
+      action: "PIPELINE_FAILED",
+      metadataJson: { error: reason.slice(0, 500), attempts: job.attempts, orchestrator: "6.9" },
+    });
+  }
   // Technical detail goes to administrators, not to the uploader.
   await notifyAdmins(
-    {
-      event: "PIPELINE_FAILED",
-      caseId: opts.caseId,
-      caseTitle: opts.caseTitle,
-      extra: msg.slice(0, 120),
-    },
-    opts.userId
+    { event: "PIPELINE_FAILED", caseId, caseTitle: caseRef.title, extra: reason.slice(0, 120) },
+    caseRef.createdBy
   );
-
-  await autoAssignReviewer({
-    caseId: opts.caseId,
-    triggeredByUserId: opts.userId,
-  });
-}
-
-export interface PipelineRunInput {
-  jobId: string;
-  caseId: string;
-  caseTitle: string;
-  userId: string;
-  mediaAssetId: string;
-  fileBuffer: Buffer;
-  analysisName: string;
-  analysisMime: string;
-  exifFlags: string[];
-  integrityScore: number | null;
-  fingerprintMatch: boolean;
-  fingerprintKind: "exact" | "near" | null;
-  /** Cross-user / prior-evidence duplicate → keep Flagged for human review */
-  forceFlagged?: boolean;
-  accessMode: string;
-}
-
-async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
-  const {
-    jobId,
-    caseId,
-    caseTitle,
-    userId,
-    mediaAssetId,
-    fileBuffer,
-    analysisName,
-    analysisMime,
-    exifFlags,
-    integrityScore,
-    fingerprintMatch,
-    fingerprintKind,
-    forceFlagged,
-    accessMode,
-  } = input;
-
-  // Sync stages already done at upload — mark them for UI polling
-  await updateJobStage(jobId, "FINGERPRINT", "PROCESSING");
-  await updateJobStage(jobId, "INTEGRITY", "PROCESSING");
-
-  await updateJobStage(jobId, "FORGERY", "PROCESSING");
-
-  let forgeryScore = 0.5; // cautious default if AI unavailable
-  let aiAvailable = false;
-
-  const analysis = await analyzeForgery(
-    fileBuffer,
-    analysisName,
-    analysisMime,
-    caseId
-  );
-
-  if (analysis?.forgery_result) {
-    const fr = analysis.forgery_result;
-    const deepfakeScore = fr.deepfake?.probability_fake ?? null;
-    const tamperingScore = fr.tampering?.probability_tampered ?? null;
-    const syntheticScore = fr.synthetic?.probability_synthetic ?? null;
-
-    // §6.6: the branches run independently and any one signal alone can
-    // indicate forgery (a face-swap with no splicing, a spliced photo with
-    // no face, or a fully AI-generated face) — so the score fed to the
-    // decision engine, and the label describing it, must both come from
-    // whichever branch is most suspicious (see issue #19). Ties keep the
-    // earlier branch in this list.
-    // A reply in which no branch scored is the same as having no AI evidence
-    aiAvailable = [deepfakeScore, tamperingScore, syntheticScore].some((v) => v !== null);
-    let manipulationType: string | null = null;
-    const branches: Array<[string, number | null]> = [
-      ["DEEPFAKE", deepfakeScore],
-      ["TAMPERING", tamperingScore],
-      ["AI_GENERATED", syntheticScore],
-    ];
-    for (const [label, score] of branches) {
-      if (score !== null && (manipulationType === null || score > forgeryScore)) {
-        manipulationType = label;
-        forgeryScore = score;
-      }
-    }
-
-    // Stored alongside the raw AI output (no schema change needed).
-    const elaUrl = publishEvidenceFile(analysis.ela_path, "ela", caseId);
-
-    const savedForgeryResult = await prisma.forgeryResult.create({
-      data: {
-        mediaId: mediaAssetId,
-        modelName:
-          fr.deepfake?.model_name ||
-          fr.tampering?.model_name ||
-          "falsora_ai",
-        confidenceScore: forgeryScore,
-        manipulationType,
-        rawOutputJson: (elaUrl ? { ...fr, ela_url: elaUrl } : fr) as any,
-      },
+  if (!flagged) return;
+  if (caseRef.createdBy) {
+    await notifyCaseEvent({
+      event: "ANALYSIS_FAILED",
+      caseId,
+      caseTitle: caseRef.title,
+      targetUserId: caseRef.createdBy,
     });
+  }
+  await autoAssignReviewer({ caseId, triggeredByUserId: caseRef.createdBy });
+}
 
-    if (analysis.explanation) {
-      const published = publishExplanationArtifacts(
-        analysis.explanation,
-        caseId
-      );
-      const overlayUrl =
-        published?.overlayUrl ||
-        analysis.explanation.overlay_path ||
-        null;
-      await prisma.evidenceVisual.create({
+// ---------------------------------------------------------------------------
+// One attempt
+// ---------------------------------------------------------------------------
+
+/** Inputs are read from the database, so a resumed or repeated run is the same. */
+async function loadInputs(job: Job) {
+  const { mediaRef } = job;
+  const file = mediaFile(mediaRef.storageUrl);
+  if (!file || !fs.existsSync(file)) throw new Error("The evidence file is missing on this server.");
+
+  const exif = mediaRef.sourceMetadata?.exifJson as Record<string, unknown> | null | undefined;
+  const integrity = analyzeSourceIntegrity(exif ?? {});
+  const exifFlags: string[] = [];
+  if (integrity.isTampered) exifFlags.push("software_detected");
+  if (!exif || Object.keys(exif).length === 0) exifFlags.push("missing_exif");
+
+  const fp = mediaRef.fingerprints[0];
+  const same = [
+    ...(fp?.sha256 ? [{ sha256: fp.sha256 }] : []),
+    ...(fp?.dhash ? [{ dhash: fp.dhash }] : []),
+  ];
+  const earlier = same.length
+    ? await prisma.mediaFingerprint.findMany({
+        where: {
+          OR: same,
+          mediaId: { not: mediaRef.id },
+          mediaRef: { createdAt: { lt: mediaRef.createdAt } },
+        },
+        select: { sha256: true },
+      })
+    : [];
+  const fingerprintKind: "exact" | "near" | null =
+    earlier.length === 0 ? null : earlier.some((e) => e.sha256 === fp?.sha256) ? "exact" : "near";
+
+  return {
+    buffer: fs.readFileSync(file),
+    fileName: path.basename(file),
+    exifFlags,
+    integrityScore: mediaRef.sourceMetadata?.integrityScore ?? null,
+    fingerprintKind,
+    accessMode: accessModeForAuthorRole(job.caseRef.author?.role?.name),
+  };
+}
+
+/** The most suspicious branch decides both the score and its label (issue #19). */
+function readScores(analysis: ForgeryAnalysis | null) {
+  const fr = analysis?.forgery_result;
+  const branches: [string, number | null][] = [
+    ["DEEPFAKE", fr?.deepfake?.probability_fake ?? null],
+    ["TAMPERING", fr?.tampering?.probability_tampered ?? null],
+    ["AI_GENERATED", fr?.synthetic?.probability_synthetic ?? null],
+  ];
+  let manipulationType: string | null = null;
+  let score = 0.5; // cautious default without AI evidence
+  for (const [label, value] of branches) {
+    // Ties keep the earlier branch
+    if (value !== null && (manipulationType === null || value > score)) {
+      manipulationType = label;
+      score = value;
+    }
+  }
+  // A reply in which no branch scored is the same as having no AI evidence
+  return { score, manipulationType, available: manipulationType !== null };
+}
+
+async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise<void> {
+  const { caseId, caseRef, mediaId } = job;
+  const startStatus = caseRef.status;
+  const startedAt = new Date();
+  const input = await loadInputs(job);
+
+  await updateOwned(job.id, token, { stage: "FORGERY" });
+  const ai = await analyzeForgery(input.buffer, input.fileName, job.mediaRef.fileType, caseId, signal);
+  signal.throwIfAborted();
+  if (!ai.ok && ai.retryable && job.attempts < MAX_ATTEMPTS) throw new RetryableError(ai.reason);
+  const analysis = ai.ok ? ai.analysis : null;
+  const scores = readScores(analysis);
+
+  await updateOwned(job.id, token, { stage: "DECISION" });
+  const trust = await getTrustScore({
+    forgery_score: scores.score,
+    exif_flags: input.exifFlags,
+    fingerprint_match: input.fingerprintKind !== null,
+    integrity_score: input.integrityScore,
+    fingerprint_kind: input.fingerprintKind,
+  });
+  if (!trust) throw new RetryableError("Decision engine returned no trust score");
+  const { status, riskLevel, ruleTrace } = decideCase(trust, {
+    priorEvidence: input.fingerprintKind !== null,
+    aiAvailable: scores.available,
+  });
+  const finalVerdict = verdictFromRisk(riskLevel, status);
+
+  const elaUrl = publishEvidenceFile(analysis?.ela_path, "ela", caseId);
+  const published = publishExplanationArtifacts(analysis?.explanation ?? null, caseId);
+  signal.throwIfAborted();
+
+  // Everything the run produces is saved together, and only if it still owns the
+  // job: a late finish after a timeout rolls back here.
+  const applied = await prisma.$transaction(
+    async (tx) => {
+      const owned = await tx.verificationJob.updateMany({
+        where: { id: job.id, runToken: token, status: "PROCESSING" },
         data: {
-          forgeryResultId: savedForgeryResult.id,
-          heatmapUrl: overlayUrl || "",
-          explanationText: JSON.stringify({
-            method: published?.method || analysis.explanation.method,
-            targetLayer:
-              published?.targetLayer ||
-              analysis.explanation.target_layer,
-            overlayUrl: published?.overlayUrl || null,
-            heatmapUrl: published?.heatmapUrl || null,
-            summary:
-              published?.summary ||
-              `Grad-CAM (${analysis.explanation.method}) — target layer ${analysis.explanation.target_layer}`,
-            faceDetected: fr.face_detected,
-          }),
+          status: "COMPLETED",
+          runToken: null,
+          errorLog: ai.ok ? null : `No AI result: ${ai.reason}`.slice(0, 2000),
         },
       });
-    }
-  } else {
-    console.warn(
-      `[6.9] AI engine unreachable for ${caseId} — using cautious forgery_score 0.5`
-    );
-  }
+      if (owned.count === 0) throw new ClaimLostError();
 
-  await updateJobStage(jobId, "DECISION", "PROCESSING");
+      if (analysis) {
+        const fr = analysis.forgery_result;
+        await tx.forgeryResult.create({
+          data: {
+            mediaId,
+            modelName: fr.deepfake?.model_name || fr.tampering?.model_name || "falsora_ai",
+            confidenceScore: scores.score,
+            manipulationType: scores.manipulationType,
+            rawOutputJson: (elaUrl ? { ...fr, ela_url: elaUrl } : fr) as object,
+            ...(analysis.explanation
+              ? {
+                  evidenceVisuals: {
+                    create: {
+                      heatmapUrl: published?.overlayUrl || analysis.explanation.overlay_path || "",
+                      explanationText: JSON.stringify({
+                        method: published?.method || analysis.explanation.method,
+                        targetLayer: published?.targetLayer || analysis.explanation.target_layer,
+                        overlayUrl: published?.overlayUrl || null,
+                        heatmapUrl: published?.heatmapUrl || null,
+                        summary: published?.summary,
+                        faceDetected: fr.face_detected,
+                      }),
+                    },
+                  },
+                }
+              : {}),
+          },
+        });
+      }
 
-  const trustResult = await getTrustScore({
-    forgery_score: forgeryScore,
-    exif_flags: exifFlags,
-    fingerprint_match: fingerprintMatch,
-    integrity_score: integrityScore,
-    fingerprint_kind: fingerprintKind,
-  });
+      // A person's decision made while the analysis ran is kept
+      const reviews = await tx.verdict.findMany({
+        where: { caseId, decidedAt: { gte: job.createdAt } },
+        select: { ruleTraceJson: true },
+      });
+      const reviewed = reviews.some(
+        (v) => (v.ruleTraceJson as { source?: string } | null)?.source === "human_review"
+      );
+      const moved =
+        reviewed || (startStatus !== "Analyzing" && startStatus !== "Flagged")
+          ? { count: 0 }
+          : await tx.case.updateMany({
+              where: { id: caseId, status: startStatus },
+              data: { status },
+            });
+      const keptStatus = moved.count === 0;
 
-  if (!trustResult) {
-    throw new Error("Decision engine returned no trust score");
-  }
-
-  const { status: finalStatus, riskLevel, ruleTrace } = decideCase(trustResult, {
-    priorEvidence: !!forceFlagged,
-    aiAvailable,
-  });
-
-  await prisma.case.update({
-    where: { id: caseId },
-    data: {
-      trustScore: trustResult.trust_score,
-      riskLevel,
-      status: finalStatus,
+      await tx.case.update({
+        where: { id: caseId },
+        data: { trustScore: trust.trust_score, riskLevel },
+      });
+      await tx.verdict.create({
+        data: {
+          caseId,
+          mediaId,
+          finalVerdict,
+          confidence: Math.max(0, Math.min(1, verdictConfidence(finalVerdict, trust.trust_score))),
+          // Dated before the person's decision, so that one stays the latest
+          ...(keptStatus ? { decidedAt: startedAt } : {}),
+          ruleTraceJson: {
+            source: "verification_orchestration_6_9",
+            ...ruleTrace,
+            forgery_score: scores.score,
+            accessMode: input.accessMode,
+            breakdown: trust.breakdown,
+            legacy_risk_level: trust.legacy_risk_level,
+            ai_available: scores.available,
+            attempts: job.attempts,
+          } as object,
+        },
+      });
+      return { keptStatus };
     },
-  });
+    { timeout: 15_000 }
+  );
 
-  await appendAuditLog({
-    caseId,
-    userId,
-    action: "UPDATE_STATUS",
-    metadataJson: {
-      newStatus: finalStatus,
-      reason: "AI Analysis Complete",
-      riskLevel,
-      legacyRiskLevel: trustResult.legacy_risk_level,
-      breakdown: trustResult.breakdown,
-      orchestrator: "6.9",
-      aiAvailable,
-      forceFlagged: !!forceFlagged,
-    },
-  });
+  // The result is saved. Nothing below may send the job back for another try.
+  await afterCompletion(job, applied.keptStatus, {
+    status,
+    riskLevel,
+    trustScore: trust.trust_score,
+    breakdown: trust.breakdown,
+    aiAvailable: scores.available,
+  }).catch((err) => console.error(`[6.9] Follow-up for ${caseId}:`, errorText(err)));
+}
 
-  const finalVerdict = verdictFromRisk(riskLevel, finalStatus);
-  await writeCaseVerdict({
-    caseId,
-    mediaId: mediaAssetId,
-    finalVerdict,
-    confidence: verdictConfidence(finalVerdict, trustResult.trust_score),
-    ruleTrace: {
-      source: "verification_orchestration_6_9",
-      ...ruleTrace,
-      forgery_score: forgeryScore,
-      accessMode,
-      breakdown: trustResult.breakdown,
-      legacy_risk_level: trustResult.legacy_risk_level,
-      ai_available: aiAvailable,
-    },
-  });
-
-  await updateJobStage(jobId, "DECISION", "COMPLETED");
-
-  const riskSummary = `risk ${riskLevel}, trust ${Math.round(trustResult.trust_score * 100)}%`;
-  await notifyCaseEvent({
-    event: finalStatus === "Flagged" ? "CASE_FLAGGED" : "ANALYSIS_COMPLETE",
-    caseId,
-    caseTitle,
-    targetUserId: userId,
-    extra: riskSummary,
-    ...(riskLevel === "High" ? { severity: "critical" as const } : {}),
-  });
-
-  if (riskLevel === "High") {
-    await notifyAdmins(
-      { event: "HIGH_RISK_CASE", caseId, caseTitle, extra: riskSummary },
-      userId
-    );
+async function afterCompletion(
+  job: Job,
+  keptStatus: boolean,
+  result: {
+    status: string;
+    riskLevel: string;
+    trustScore: number;
+    breakdown: unknown;
+    aiAvailable: boolean;
   }
-
-  if (finalStatus === "Flagged") {
-    await autoAssignReviewer({
+): Promise<void> {
+  const { caseId, caseRef } = job;
+  const userId = caseRef.createdBy;
+  if (userId) {
+    await appendAuditLog({
       caseId,
-      triggeredByUserId: userId,
+      userId,
+      action: "UPDATE_STATUS",
+      metadataJson: {
+        ...(keptStatus ? {} : { newStatus: result.status }),
+        reason: keptStatus
+          ? "AI Analysis Complete; status kept because a person already decided"
+          : "AI Analysis Complete",
+        riskLevel: result.riskLevel,
+        breakdown: result.breakdown as object,
+        orchestrator: "6.9",
+        attempts: job.attempts,
+        aiAvailable: result.aiAvailable,
+      },
     });
+  }
+  if (keptStatus) return;
+
+  const base = { caseId, caseTitle: caseRef.title };
+  const summary = `risk ${result.riskLevel}, trust ${Math.round(result.trustScore * 100)}%`;
+  if (userId) {
+    await notifyCaseEvent({
+      ...base,
+      event: result.status === "Flagged" ? "CASE_FLAGGED" : "ANALYSIS_COMPLETE",
+      targetUserId: userId,
+      extra: summary,
+      ...(result.riskLevel === "High" ? { severity: "critical" as const } : {}),
+    });
+  }
+  if (result.riskLevel === "High") {
+    await notifyAdmins({ ...base, event: "HIGH_RISK_CASE", extra: summary }, userId);
+  }
+  if (result.status === "Flagged") {
+    await autoAssignReviewer({ caseId, triggeredByUserId: userId });
   }
 }
 
-/**
- * Kick off async analysis after HTTP upload returns (non-blocking).
- */
-export function scheduleVerificationPipeline(
-  input: PipelineRunInput,
-  delayMs = 400
-): void {
-  setTimeout(() => {
-    void (async () => {
-      try {
-        await Promise.race([
-          runPipelineSteps(input),
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () =>
-                reject(
-                  new Error(
-                    `Verification pipeline timed out after ${PIPELINE_TIMEOUT_MS}ms`
-                  )
-                ),
-              PIPELINE_TIMEOUT_MS
-            )
-          ),
-        ]);
-      } catch (err) {
-        await failPipeline({
-          jobId: input.jobId,
-          caseId: input.caseId,
-          caseTitle: input.caseTitle,
-          userId: input.userId,
-          error: err,
-        });
-      }
-    })();
-  }, delayMs);
+// ---------------------------------------------------------------------------
+// Recovery
+// ---------------------------------------------------------------------------
+
+/** Find work that no worker is doing: due retries, dead workers, missing jobs. */
+export async function sweepJobs(now = Date.now()): Promise<void> {
+  // A case whose job was never created, because the server stopped in between
+  const orphans = await prisma.case.findMany({
+    where: {
+      status: "Analyzing",
+      jobs: { none: {} },
+      mediaAssets: { some: {} },
+      createdAt: { lt: new Date(now - 5 * 60_000) },
+    },
+    select: { id: true, mediaAssets: { select: { id: true, storageUrl: true }, take: 1 } },
+    take: 50,
+  });
+  for (const c of orphans) {
+    const asset = c.mediaAssets[0]!;
+    const file = mediaFile(asset.storageUrl);
+    if (file && fs.existsSync(file)) await createVerificationJob(c.id, asset.id);
+  }
+
+  const jobs = await prisma.verificationJob.findMany({
+    where: {
+      OR: [
+        {
+          status: "PENDING",
+          OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date(now) } }],
+        },
+        { status: "PROCESSING", updatedAt: { lt: new Date(now - STALE_MS) } },
+      ],
+    },
+    include: JOB_INCLUDE,
+    take: 50,
+  });
+  for (const job of jobs) {
+    if (running.has(job.id) || waiting.includes(job.id)) continue;
+    const file = mediaFile(job.mediaRef.storageUrl);
+    if (file && fs.existsSync(file)) {
+      console.log(`[6.9] Resuming job ${job.id} for case ${job.caseId}`);
+      enqueueVerification(job.id);
+    } else if (job.createdAt.getTime() < now - MISSING_FILE_GRACE_MS) {
+      await failJob(job, null, "The evidence file is missing, so the analysis can't run.");
+    }
+  }
+}
+
+/** Resume unfinished work now and keep checking while the server runs. */
+export function startVerificationWorker(): void {
+  const run = () =>
+    sweepJobs().catch((err) => console.warn("[6.9] Sweep failed:", errorText(err)));
+  void run();
+  setInterval(run, SWEEP_MS).unref();
+}
+
+// ---------------------------------------------------------------------------
+// Manual re-run
+// ---------------------------------------------------------------------------
+
+/** Analyse a flagged case again. Returns a reason when it can't be done. */
+export async function rerunVerification(caseId: string): Promise<{ error?: string }> {
+  const asset = await prisma.mediaAsset.findFirst({
+    where: { caseId },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, storageUrl: true },
+  });
+  const file = asset && mediaFile(asset.storageUrl);
+  if (!asset || !file || !fs.existsSync(file)) {
+    return { error: "The evidence file is not available on this server." };
+  }
+  const job = await prisma.$transaction(async (tx) => {
+    const active = await tx.verificationJob.count({
+      where: { caseId, status: { in: ["PENDING", "PROCESSING"] } },
+    });
+    if (active > 0) return null;
+    // Only one of two simultaneous requests can change the status
+    const moved = await tx.case.updateMany({
+      where: { id: caseId, status: "Flagged" },
+      data: { status: "Analyzing" },
+    });
+    if (moved.count === 0) return null;
+    return tx.verificationJob.create({
+      data: { caseId, mediaId: asset.id, status: "PENDING", stage: "INTEGRITY" },
+    });
+  });
+  if (!job) return { error: "Only a flagged case that isn't being analysed can be run again." };
+  enqueueVerification(job.id);
+  return {};
 }

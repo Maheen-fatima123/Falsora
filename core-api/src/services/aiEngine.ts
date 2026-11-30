@@ -3,10 +3,7 @@
  *
  * Wraps the M9 static-analysis endpoint (`/ai/forgery/analyze`) that runs
  * the real deepfake + tampering models and, optionally, Grad-CAM
- * interpretability. Mirrors the same fail-soft pattern as
- * decisionEngine.ts: on any error/timeout the caller gets `null` back and
- * the upload pipeline falls back to its pre-AI defaults rather than
- * failing the whole request.
+ * interpretability.
  */
 
 const AI_ENGINE_URL = process.env.AI_ENGINE_URL || "http://localhost:8000";
@@ -68,39 +65,62 @@ export interface ForgeryAnalysis {
   ela_path?: string | null;
 }
 
+export type ForgeryAnalysisOutcome =
+  | { ok: true; analysis: ForgeryAnalysis }
+  /** retryable: the engine may answer later (offline, busy, crashed). */
+  | { ok: false; retryable: boolean; reason: string };
+
 /**
- * Send an uploaded image to the AI engine for deepfake + tampering
- * analysis. Called from the case upload pipeline once the file is on disk.
+ * Send an uploaded image to the AI engine for deepfake + tampering analysis.
+ * Never throws: the orchestrator (6.9) decides whether to try again.
  */
 export async function analyzeForgery(
   fileBuffer: Buffer,
   filename: string,
   mimeType: string,
-  caseId?: string
-): Promise<ForgeryAnalysis | null> {
+  caseId?: string,
+  signal?: AbortSignal
+): Promise<ForgeryAnalysisOutcome> {
   try {
     const form = new FormData();
-    const arrayBuffer = fileBuffer.buffer.slice(
-      fileBuffer.byteOffset,
-      fileBuffer.byteOffset + fileBuffer.byteLength
-    ) as ArrayBuffer;
-    form.append("file", new Blob([arrayBuffer], { type: mimeType || "image/png" }), filename);
+    form.append(
+      "file",
+      new Blob([new Uint8Array(fileBuffer)], { type: mimeType || "image/png" }),
+      filename
+    );
     if (caseId) form.append("case_id", caseId);
     form.append("explain", "true");
 
+    // Model inference is slower than the decision-engine's rule lookups.
+    const timeout = AbortSignal.timeout(30000);
     const res = await fetch(`${AI_ENGINE_URL}/ai/forgery/analyze`, {
       method: "POST",
       body: form,
-      // Model inference is slower than the decision-engine's rule lookups.
-      signal: AbortSignal.timeout(30000),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
+    const body = await res.text();
     if (!res.ok) {
       console.warn(`[ai-engine] /ai/forgery/analyze returned ${res.status}`);
-      return null;
+      // No model files on that machine: waiting a few seconds won't change it
+      const noModel = body.includes("model_unavailable");
+      return {
+        ok: false,
+        retryable: res.status >= 500 && !noModel,
+        reason: noModel ? "AI models are not installed" : `AI engine returned HTTP ${res.status}`,
+      };
     }
-    return (await res.json()) as ForgeryAnalysis;
+    const analysis = JSON.parse(body) as ForgeryAnalysis;
+    if (!analysis?.forgery_result) {
+      return { ok: false, retryable: true, reason: "AI engine sent an unreadable reply" };
+    }
+    return { ok: true, analysis };
   } catch (err) {
-    console.warn("[ai-engine] /ai/forgery/analyze unreachable — degrading gracefully:", err);
-    return null;
+    console.warn("[ai-engine] /ai/forgery/analyze failed:", err instanceof Error ? err.message : err);
+    const timedOut = err instanceof Error && err.name === "TimeoutError";
+    return {
+      ok: false,
+      retryable: true,
+      reason: timedOut ? "AI engine did not answer in time" : "AI engine could not be reached",
+    };
   }
 }

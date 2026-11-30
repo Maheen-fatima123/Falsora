@@ -29,9 +29,10 @@ import {
 } from "../utils/evidenceAssets";
 import {
   createVerificationJob,
-  scheduleVerificationPipeline,
+  enqueueVerification,
+  MAX_ATTEMPTS,
+  rerunVerification,
   stageProgress,
-  updateJobStage,
 } from "../services/verificationPipeline";
 import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
 import { deleteReportFile } from "../utils/reportStorage";
@@ -354,7 +355,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
         author: { select: { id: true, name: true, email: true, role: { select: { name: true } } } },
         assignedReviewer: { select: { id: true, name: true, email: true } },
         verdicts: { orderBy: { decidedAt: "desc" } },
-        jobs: { orderBy: { updatedAt: "desc" }, take: 1 },
+        jobs: { orderBy: [{ createdAt: "desc" }, { updatedAt: "desc" }], take: 1 },
         mediaAssets: {
           include: {
             fingerprints: true,
@@ -475,6 +476,8 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
               status: latestJob.status,
               stage: latestJob.stage,
               errorLog: latestJob.errorLog,
+              attempts: latestJob.attempts,
+              maxAttempts: MAX_ATTEMPTS,
               progress: stageProgress(latestJob.stage, latestJob.status),
               updatedAt: latestJob.updatedAt,
             }
@@ -806,6 +809,42 @@ router.delete(
     } catch (error) {
       console.error("Error in DELETE /api/cases/:id:", error);
       return res.status(500).json({ success: false, message: "Failed to delete case." });
+    }
+  }
+);
+
+/**
+ * POST /api/cases/:id/reanalyze
+ * Run the verification pipeline again on a Flagged case (6.9), for example after
+ * the AI engine was offline. Administrators and the assigned reviewer.
+ */
+router.post(
+  "/:id/reanalyze",
+  requireRole(["Administrator", "Reviewer"]),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const caseId = req.params.id as string;
+      const user = req.user!;
+      const found = await prisma.case.findUnique({
+        where: { id: caseId },
+        select: { assignedTo: true },
+      });
+      if (!found) {
+        return res.status(404).json({ success: false, message: "Case not found." });
+      }
+      if (user.role !== "Administrator" && found.assignedTo !== user.userId) {
+        return res
+          .status(403)
+          .json({ success: false, message: "Only the assigned reviewer can run the analysis again." });
+      }
+      const { error } = await rerunVerification(caseId);
+      if (error) return res.status(409).json({ success: false, message: error });
+
+      await appendAuditLog({ caseId, userId: user.userId, action: "RERUN_ANALYSIS" });
+      return res.status(202).json({ success: true, message: "Analysis started again." });
+    } catch (error) {
+      console.error("Error in POST /api/cases/:id/reanalyze:", error);
+      return res.status(500).json({ success: false, message: "Failed to run the analysis again." });
     }
   }
 );
@@ -1155,17 +1194,13 @@ router.post("/upload", (req: Request, res: Response, next) => {
         });
       }
 
-      // 6.9 — create VerificationJob + mark early stages
+      // 6.9 — queued in the database, so it survives a restart
       const job = await createVerificationJob(createdCase.id, mediaAssetId);
-      await updateJobStage(job.id, "UPLOAD", "PROCESSING");
-      await updateJobStage(job.id, "FINGERPRINT", "PROCESSING");
-      await updateJobStage(job.id, "INTEGRITY", "PROCESSING");
-
       newCaseItem.verificationJob = {
         id: job.id,
-        status: "PROCESSING",
-        stage: "INTEGRITY",
-        progress: stageProgress("INTEGRITY", "PROCESSING"),
+        status: job.status,
+        stage: job.stage,
+        progress: stageProgress(job.stage, job.status),
       };
 
       await notifyCaseEvent({
@@ -1183,32 +1218,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
         });
       }
 
-      const exifFlags: string[] = [];
-      if (integrityAnalysis?.isTampered) exifFlags.push("software_detected");
-      if (!exifData || Object.keys(exifData).length === 0) exifFlags.push("missing_exif");
-
-      // 6.9 orchestrated async pipeline (forgery → decision → status)
-      scheduleVerificationPipeline({
-        jobId: job.id,
-        caseId: createdCase.id,
-        caseTitle,
-        userId,
-        mediaAssetId,
-        fileBuffer,
-        analysisName,
-        analysisMime,
-        exifFlags,
-        integrityScore: integrityAnalysis?.integrityScore ?? null,
-        fingerprintMatch: !!duplicateInfo?.isDuplicate,
-        fingerprintKind:
-          duplicateInfo?.matchType === "EXACT_SHA256"
-            ? "exact"
-            : duplicateInfo?.isDuplicate
-              ? "near"
-              : null,
-        forceFlagged: !!duplicateInfo?.isDuplicate,
-        accessMode,
-      });
+      enqueueVerification(job.id);
     } catch (dbErr) {
       safeUnlink(preprocess.processedPath);
       console.error(

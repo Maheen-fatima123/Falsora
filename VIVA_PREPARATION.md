@@ -94,7 +94,7 @@ From `verificationPipeline.ts` (module 6.9) + upload path:
 | Decision risk **Medium** or **High** | Trust score below Low band (`trust < 0.7`) |
 | **Duplicate** fingerprint (exact SHA / near dHash) | `forceFlagged` — prior evidence exists |
 | **AI engine unreachable** | Never auto-`Verified`; forced Flagged at Medium |
-| **Pipeline failure** | Status set Flagged + High risk, reviewer auto-assigned |
+| **Pipeline failure** (after 3 attempts) | Status set Flagged + Medium risk, reviewer auto-assigned |
 | Reviewer / admin manual status change | Allowed transitions include → Flagged |
 
 ### What happens next
