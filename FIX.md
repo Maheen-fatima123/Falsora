@@ -18,6 +18,29 @@ Showcase set: **6.1 · 6.2 · 6.3 · 6.6 · 6.7 · 6.8 · 6.9 · 6.10**
 | 6.9 Orchestration | **Done (batch 1)** | VerificationJob stages + timeout + step UI |
 | 6.10 Forensic Report | **Done (batch 1)** | Falsora PDF + Grad-CAM + DB-linked Report |
 | 6.12 Notification & Alert | **Done** | Live trigger still to be called by 6.13/6.14 |
+| 6.15 Stream Quality | **Done** | Bitrate/loss and 6.16 hand-off wait for 6.14 |
+
+---
+
+## 6.15 Stream Quality Monitoring
+
+### Built (2026-11-30)
+
+1. **Measure** - browser: fps, resolution, latency, bitrate, packet loss; server: brightness, contrast, sharpness.
+2. **Decide** - `assessQuality()` gives score, GOOD/FAIR/POOR and `qualityOk`; `StreamQualityMonitor` needs 3 samples in a row to change state.
+3. **Store** - `StreamQualityLog` extended; `POST/GET /api/streams/:id/quality`.
+4. **Alert** - `STREAM_QUALITY_POOR` through 6.12 when quality degrades.
+5. **Screen** - `/dashboard/streams/:id` live monitor and session summary.
+6. **Also fixed** - deleting a session that has logs.
+
+### Integration for 6.14
+
+- Pass `isStreamQualityOk(sessionId)` as `quality_ok` to `/ai/frame/score`.
+- Pass the `RTCPeerConnection` to `useStreamQuality({ peerConnection })`.
+
+### Apply
+
+In `core-api`: `npx prisma db push`, `npx prisma generate`, then restart. Tests: `bun run test`.
 
 ---
 

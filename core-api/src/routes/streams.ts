@@ -2,8 +2,13 @@ import { Router, type Request, type Response } from "express";
 import { prisma } from "../db";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { notifyLiveAlert } from "../utils/notify";
+import { dropMonitor } from "../services/streamQuality";
+import streamQualityRouter from "./streamQuality";
 
 const router = Router();
+
+// Stream quality monitoring (6.15)
+router.use("/:id/quality", requireAuth, streamQualityRouter);
 
 /**
  * GET /api/streams
@@ -81,6 +86,8 @@ router.post("/:id/end", requireAuth, async (req: AuthenticatedRequest, res: Resp
       include: { caseRef: true }
     });
     
+    dropMonitor(id);
+
     // Also update the associated case status
     await prisma.case.update({
       where: { id: session.caseId },
@@ -150,7 +157,14 @@ router.delete("/:id", requireAuth, async (req: AuthenticatedRequest, res: Respon
     const id = req.params.id as string;
     const session = await prisma.streamSession.findUnique({ where: { id } });
     if (session) {
-      await prisma.streamSession.delete({ where: { id } });
+      // Child rows have RESTRICT foreign keys, so they go first
+      await prisma.$transaction([
+        prisma.streamQualityLog.deleteMany({ where: { sessionId: id } }),
+        prisma.rollingScore.deleteMany({ where: { sessionId: id } }),
+        prisma.streamFrame.deleteMany({ where: { sessionId: id } }),
+        prisma.streamSession.delete({ where: { id } }),
+      ]);
+      dropMonitor(id);
       await prisma.case.delete({ where: { id: session.caseId } }).catch(() => {});
     }
     return res.json({ success: true, message: "Session removed." });

@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,6 +15,7 @@ const initialStreams: any[] = [];
 export default function StreamsPage() {
   const [streams, setStreams] = useState(initialStreams);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const router = useRouter();
 
   useEffect(() => {
     fetchApi("http://localhost:4000/api/streams")
@@ -27,6 +30,7 @@ export default function StreamsPage() {
 
   const handleStreamCreated = (newStream: any) => {
     setStreams((prev) => [newStream, ...prev]);
+    router.push(`/dashboard/streams/${newStream.id}`);
   };
 
   const handleEndSession = (id: string) => {
@@ -92,6 +96,12 @@ export default function StreamsPage() {
                     <p className="text-[11px] text-muted-foreground font-mono mt-0.5 truncate">
                       Started: {new Date(stream.startedAt).toLocaleString()}
                     </p>
+                    <Link
+                      href={`/dashboard/streams/${stream.id}`}
+                      className="mt-2 inline-block text-xs font-medium text-primary hover:underline"
+                    >
+                      {stream.status === "ACTIVE" ? "Open live monitor" : "View quality report"}
+                    </Link>
                   </div>
                   <Button
                     variant="ghost"

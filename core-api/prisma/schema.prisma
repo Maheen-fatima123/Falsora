@@ -356,13 +356,24 @@ model StreamFrame {
 model StreamQualityLog {
   id         String   @id @default(uuid())
   sessionId  String   @map("session_id")
-  bitrate    Float?
-  packetLoss Float?   @map("packet_loss")
+  bitrate    Float?   // kbps
+  packetLoss Float?   @map("packet_loss") // percent
   latencyMs  Float?   @map("latency_ms")
+  fps        Float?
+  width      Int?
+  height     Int?
+  brightness Float?   // 0 - 255
+  contrast   Float?
+  sharpness  Float?   // variance of the Laplacian; low = blurred
+  score      Float    @default(100) // 0 - 100
+  level      String   @default("GOOD") // GOOD | FAIR | POOR
+  qualityOk  Boolean  @default(true) @map("quality_ok")
+  issues     String[] @default([])
   timestamp  DateTime @default(now())
 
   sessionRef StreamSession @relation(fields: [sessionId], references: [id])
 
+  @@index([sessionId, timestamp])
   @@map("stream_quality_logs")
 }
 

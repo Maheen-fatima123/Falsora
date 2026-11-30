@@ -86,6 +86,12 @@ export default function DashboardLayout({
         subtitle: "Forensic analysis and deepfake inspection.",
       };
     }
+    if (pathname.startsWith("/dashboard/streams/")) {
+      return {
+        title: "Live Monitor",
+        subtitle: "Camera and connection quality for this session.",
+      };
+    }
     return {
       title: "Falsora",
       subtitle: "Advanced Deepfake Detection",
