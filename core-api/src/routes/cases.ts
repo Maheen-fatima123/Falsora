@@ -21,7 +21,7 @@ import {
   canDeleteCase,
   canReviewCase,
 } from "../utils/caseAccess";
-import { verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
+import { verdictFromReview, writeCaseVerdict } from "../utils/verdicts";
 import { autoAssignReviewer } from "../utils/autoAssign";
 import {
   ensurePublicMediaUrl,
@@ -343,7 +343,7 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
         date: c.createdAt.toISOString().split("T")[0],
         confidence:
           trustPct ??
-          (c.status === "Flagged" ? "98%" : c.status === "Verified" ? "99%" : "..."),
+          (c.status === "Analyzing" ? "..." : "N/A"),
         trustScore: c.trustScore,
         riskLevel: c.riskLevel,
         createdBy: c.createdBy,
@@ -387,7 +387,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
       include: {
         author: { select: { id: true, name: true, email: true, role: { select: { name: true } } } },
         assignedReviewer: { select: { id: true, name: true, email: true } },
-        verdicts: { orderBy: { decidedAt: "desc" }, take: 5 },
+        verdicts: { orderBy: { decidedAt: "desc" } },
         jobs: { orderBy: { updatedAt: "desc" }, take: 1 },
         mediaAssets: {
           include: {
@@ -464,6 +464,11 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
 
     const accessMode = accessModeForAuthorRole(dbCase.author?.role?.name);
     const latestVerdict = dbCase.verdicts[0] || null;
+    // The 6.8 explanation must stay visible after a reviewer adds their verdict
+    const engineVerdict =
+      dbCase.verdicts.find(
+        (v) => (v.ruleTraceJson as { source?: string } | null)?.source !== "human_review"
+      ) || null;
     const latestJob = dbCase.jobs[0] || null;
 
     return res.json({
@@ -477,11 +482,9 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
         confidence:
           typeof dbCase.trustScore === "number"
             ? `${Math.round(dbCase.trustScore * 100)}%`
-            : dbCase.status === "Flagged"
-              ? "98%"
-              : dbCase.status === "Verified"
-                ? "99%"
-                : "...",
+            : dbCase.status === "Analyzing"
+              ? "..."
+              : "N/A",
         trustScore: dbCase.trustScore,
         riskLevel: dbCase.riskLevel,
         decision: {
@@ -496,7 +499,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
                 : dbCase.riskLevel === "High"
                   ? "High-Risk"
                   : dbCase.riskLevel,
-          ruleTrace: latestVerdict?.ruleTraceJson || null,
+          ruleTrace: engineVerdict?.ruleTraceJson || null,
           finalVerdict: latestVerdict?.finalVerdict || null,
         },
         verificationJob: latestJob
@@ -682,17 +685,11 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
 
     // Human decision → Verdict row
     if (status === "Verified" || status === "Flagged") {
-      const mapped = verdictFromRisk(
-        status === "Verified" ? "Low" : currentCase.riskLevel || "High",
-        status
-      );
       await writeCaseVerdict({
         caseId,
-        finalVerdict: mapped.finalVerdict,
-        confidence:
-          typeof currentCase.trustScore === "number"
-            ? currentCase.trustScore
-            : mapped.confidence,
+        finalVerdict: verdictFromReview(status),
+        // A human decision is final, not a probability
+        confidence: 1,
         ruleTrace: {
           source: "human_review",
           actor: userId,

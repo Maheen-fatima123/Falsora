@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { ruleText } from "@/lib/decision-rules";
 import { fetchApi } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ForensicReportModal } from "@/components/report-modal";
@@ -1053,22 +1054,15 @@ export default function CaseDetailPage() {
                     (caseDetails?.decision?.ruleTrace as any)?.rules_fired
                   ) && (
                     <div className="space-y-1">
-                      <span className="text-muted-foreground">Rules fired</span>
-                      <div className="flex flex-wrap gap-1">
+                      <span className="text-muted-foreground">Why this decision</span>
+                      <ul className="list-disc space-y-0.5 pl-4">
                         {(
                           (caseDetails?.decision?.ruleTrace as any)
                             .rules_fired as string[]
-                        )
-                          .slice(0, 8)
-                          .map((r) => (
-                            <span
-                              key={r}
-                              className="px-1.5 py-0.5 rounded border border-border/60 font-mono text-[9px]"
-                            >
-                              {r}
-                            </span>
-                          ))}
-                      </div>
+                        ).map((r) => (
+                          <li key={r}>{ruleText(r)}</li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                   {(caseDetails?.decision?.ruleTrace as any)?.breakdown ||

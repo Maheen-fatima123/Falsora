@@ -123,6 +123,20 @@ In `core-api`: `bun install`, `npx prisma db push`, `npx prisma generate`, then 
 
 ## 6.8 Decision Intelligence Engine
 
+### Batch 2 (2026-11-30) - replaces the batch 1 scoring where they differ
+
+1. **Evidence cap** - forgery >= 70% is always High; 40-70% is never Low. Clean metadata no longer cancels AI evidence.
+2. **EXIF rules run** - named flags outrank the integrity score; the worst flag decides. Missing EXIF is 0.70.
+3. **No AI evidence** - a reply without any score is treated like AI down (review, INCONCLUSIVE), never Verified.
+4. **Overrides recorded** - duplicate and AI-unavailable rules are in `rule_trace`.
+5. **Verdicts** - confidence belongs to the verdict; a reviewer's decision is stored as theirs; the AI explanation stays visible after review.
+6. **Rolling trust** - last 5 frames, at least 3, no verdict below that, offline fallback.
+7. **UI** - plain-language reasons; invented 98%/99% confidence removed.
+8. **Tests** - `trust_vectors.json` shared by Python and TypeScript.
+
+Tests: `python -m unittest discover tests` (decision-engine), `bun run test` (core-api). No schema change. Existing cases keep their old scores.
+
+
 ### Gaps addressed (2026-09-27)
 
 1. **Risk bands = Low / Medium / High** (scope wording)

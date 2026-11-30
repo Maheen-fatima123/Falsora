@@ -171,7 +171,11 @@ Weights (same in `decisionEngine.ts` local fallback and Python trust engine):
 
 Low → recommend **Verified**; Medium/High → **Flagged**.
 
-Also rule thresholds on forgery probability itself (e.g. ≥0.7 “high”, ≥0.4 “moderate”) for `rule_trace` explainability.
+**Evidence cap (applied after the weights):**
+- forgery ≥ 0.7 → trust is at most `1 - forgery`, so always **High**
+- 0.4 ≤ forgery < 0.7 → trust is at most `max(0.4, 1 - forgery)`, so never **Low**
+
+Why: metadata is easy to fake, so clean metadata must not cancel out AI evidence. Every rule used is saved in `rule_trace`.
 
 ### Why not “just use the raw AI score”?
 - Models output probabilities with noise; a hard cutoff + multi-signal fusion (forgery + EXIF + duplicate) matches the **scope’s decision intelligence** design.

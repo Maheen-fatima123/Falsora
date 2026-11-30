@@ -38,9 +38,11 @@ export interface TrustScoreResult {
 }
 
 export interface RollingTrustResult {
-  trust_score: number;
-  risk_level: RiskBand | string;
-  legacy_risk_level?: string;
+  /** null until enough frames have arrived ("Insufficient"). */
+  trust_score: number | null;
+  risk_level: RiskBand | "Insufficient" | string;
+  legacy_risk_level?: string | null;
+  frames_used?: number;
 }
 
 export interface StatusValidateResult {
@@ -54,38 +56,61 @@ const W_EXIF = 0.25;
 const W_FINGERPRINT = 0.15;
 const THRESH_LOW = 0.7;
 const THRESH_MEDIUM = 0.4;
+const FORGERY_HIGH = 0.7;
+const FORGERY_MODERATE = 0.4;
 
-/** Same rules as decision-engine/modules/trust_engine.py (offline fallback). */
-export function calculateTrustScoreLocal(input: TrustScoreInput): TrustScoreResult {
-  const forgery = Math.max(0, Math.min(1, input.forgery_score));
-  const forgeryFactor = 1 - forgery;
+/** [flag, factor, rule]. The worst one present decides. */
+const EXIF_FLAGS: [string, number, string][] = [
+  ["software_detected", 0.2, "exif_editing_software_detected"],
+  ["timestamp_inconsistent", 0.45, "exif_timestamp_inconsistent"],
+  ["missing_exif", 0.7, "exif_missing_inconclusive"],
+];
+const EXIF_UNKNOWN_FLAG_FACTOR = 0.8;
+
+const ROLLING_WINDOW = 5;
+const ROLLING_MIN_FRAMES = 3;
+
+const clamp = (v: number) => Math.max(0, Math.min(1, v));
+const round4 = (v: number) => Number(v.toFixed(4));
+
+const LEGACY: Record<RiskBand, string> = {
+  Low: "Authentic",
+  Medium: "Uncertain",
+  High: "High-Risk",
+};
+
+function bandFromTrust(trust: number): RiskBand {
+  return trust >= THRESH_LOW ? "Low" : trust >= THRESH_MEDIUM ? "Medium" : "High";
+}
+
+/** Named flags are specific findings, so they outrank the generic score. */
+function exifFactorOf(input: TrustScoreInput): [number, string] {
   const flags = input.exif_flags || [];
+  for (const [flag, factor, rule] of EXIF_FLAGS) {
+    if (flags.includes(flag)) return [factor, rule];
+  }
+  if (typeof input.integrity_score === "number" && !Number.isNaN(input.integrity_score)) {
+    return [clamp(input.integrity_score), "exif_integrity_score_used"];
+  }
+  if (flags.length) return [EXIF_UNKNOWN_FLAG_FACTOR, "exif_minor_unknown_flags"];
+  return [1, "exif_clean_no_flags"];
+}
+
+/**
+ * Same rules as decision-engine/modules/trust_engine.py (offline fallback).
+ * Both are tested against decision-engine/tests/trust_vectors.json.
+ */
+export function calculateTrustScoreLocal(input: TrustScoreInput): TrustScoreResult {
   const rulesFired: string[] = [];
 
-  if (forgery >= 0.7) rulesFired.push("forgery_high_probability");
-  else if (forgery >= 0.4) rulesFired.push("forgery_moderate_probability");
+  const forgery = clamp(input.forgery_score);
+  const forgeryFactor = 1 - forgery;
+  if (forgery >= FORGERY_HIGH) rulesFired.push("forgery_high_probability");
+  else if (forgery >= FORGERY_MODERATE) rulesFired.push("forgery_moderate_probability");
   else rulesFired.push("forgery_low_probability");
 
-  let exifFactor = 1;
-  if (typeof input.integrity_score === "number" && !Number.isNaN(input.integrity_score)) {
-    exifFactor = Math.max(0, Math.min(1, input.integrity_score));
-    rulesFired.push("exif_integrity_score_used");
-  } else if (!flags.length) {
-    exifFactor = 1;
-    rulesFired.push("exif_clean_no_flags");
-  } else if (flags.includes("software_detected")) {
-    exifFactor = 0.2;
-    rulesFired.push("exif_editing_software_detected");
-  } else if (flags.includes("missing_exif")) {
-    exifFactor = 0.7;
-    rulesFired.push("exif_missing_inconclusive");
-  } else if (flags.includes("timestamp_inconsistent")) {
-    exifFactor = 0.45;
-    rulesFired.push("exif_timestamp_inconsistent");
-  } else {
-    exifFactor = 0.8;
-    rulesFired.push("exif_minor_unknown_flags");
-  }
+  const [exifFactor, exifRule] = exifFactorOf(input);
+  rulesFired.push(exifRule);
 
   let fingerprintFactor = 1;
   if (!input.fingerprint_match) {
@@ -101,50 +126,130 @@ export function calculateTrustScoreLocal(input: TrustScoreInput): TrustScoreResu
     rulesFired.push("fingerprint_duplicate_unspecified");
   }
 
-  let trust =
-    forgeryFactor * W_FORGERY +
-    exifFactor * W_EXIF +
-    fingerprintFactor * W_FINGERPRINT;
-  trust = Math.round(Math.max(0, Math.min(1, trust)) * 10000) / 10000;
+  const weighted =
+    forgeryFactor * W_FORGERY + exifFactor * W_EXIF + fingerprintFactor * W_FINGERPRINT;
 
-  const risk_level: RiskBand =
-    trust >= THRESH_LOW ? "Low" : trust >= THRESH_MEDIUM ? "Medium" : "High";
-  const legacy =
-    risk_level === "Low"
-      ? "Authentic"
-      : risk_level === "Medium"
-        ? "Uncertain"
-        : "High-Risk";
+  // Evidence cap: clean metadata is easy to fake, so it must not cancel out AI
+  // evidence of manipulation. Strong evidence always means High risk; moderate
+  // evidence never means Low risk.
+  let trust = weighted;
+  if (forgery >= FORGERY_HIGH) trust = Math.min(weighted, 1 - forgery);
+  else if (forgery >= FORGERY_MODERATE) {
+    trust = Math.min(weighted, Math.max(THRESH_MEDIUM, 1 - forgery));
+  }
+  if (trust < weighted) {
+    rulesFired.push(
+      forgery >= FORGERY_HIGH ? "cap_strong_forgery_evidence" : "cap_moderate_forgery_evidence"
+    );
+  }
+  trust = round4(clamp(trust));
 
+  const risk_level = bandFromTrust(trust);
+  const legacy = LEGACY[risk_level];
   rulesFired.push(`classify_${risk_level.toLowerCase()}_risk_band`);
 
+  const weights = { forgery: W_FORGERY, exif: W_EXIF, fingerprint: W_FINGERPRINT };
   return {
     trust_score: trust,
     risk_level,
     legacy_risk_level: legacy,
     breakdown: {
-      forgery_factor: Math.round(forgeryFactor * 10000) / 10000,
-      exif_factor: Math.round(exifFactor * 10000) / 10000,
-      fingerprint_factor: Math.round(fingerprintFactor * 10000) / 10000,
-      weights: { forgery: W_FORGERY, exif: W_EXIF, fingerprint: W_FINGERPRINT },
+      forgery_factor: round4(forgeryFactor),
+      exif_factor: round4(exifFactor),
+      fingerprint_factor: round4(fingerprintFactor),
+      weights,
     },
     rule_trace: {
       module: "6.8 Decision Intelligence Engine (local fallback)",
-      weights: { forgery: W_FORGERY, exif: W_EXIF, fingerprint: W_FINGERPRINT },
-      thresholds: { low_min_trust: THRESH_LOW, medium_min_trust: THRESH_MEDIUM },
+      weights,
+      thresholds: {
+        low_min_trust: THRESH_LOW,
+        medium_min_trust: THRESH_MEDIUM,
+        forgery_high: FORGERY_HIGH,
+        forgery_moderate: FORGERY_MODERATE,
+      },
       inputs: {
-        forgery_score: forgery,
-        exif_flags: flags,
+        forgery_score: round4(forgery),
+        exif_flags: input.exif_flags || [],
         integrity_score: input.integrity_score ?? null,
         fingerprint_match: input.fingerprint_match,
         fingerprint_kind: input.fingerprint_kind ?? null,
       },
+      weighted_score: round4(clamp(weighted)),
       rules_fired: rulesFired,
       decision: {
         trust_score: trust,
         risk_level,
         legacy_risk_level: legacy,
         recommended_case_status: risk_level === "Low" ? "Verified" : "Flagged",
+      },
+    },
+  };
+}
+
+/** Same rules as calculate_rolling_trust() in trust_engine.py. */
+export function calculateRollingTrustLocal(frameScores: number[]): RollingTrustResult {
+  const recent = frameScores.slice(-ROLLING_WINDOW).map(clamp);
+  if (recent.length < ROLLING_MIN_FRAMES) {
+    return {
+      trust_score: null,
+      risk_level: "Insufficient",
+      legacy_risk_level: null,
+      frames_used: recent.length,
+    };
+  }
+  let sum = 0;
+  let total = 0;
+  recent.forEach((score, i) => {
+    sum += score * 2 ** i;
+    total += 2 ** i;
+  });
+  const trust = round4(1 - sum / total);
+  const risk_level = bandFromTrust(trust);
+  return {
+    trust_score: trust,
+    risk_level,
+    legacy_risk_level: LEGACY[risk_level],
+    frames_used: recent.length,
+  };
+}
+
+/**
+ * Final decision for a case: the trust score plus two safety rules that can only
+ * send a case to review, never clear one. Any rule applied is added to the trace.
+ */
+export function decideCase(
+  result: TrustScoreResult,
+  context: { priorEvidence: boolean; aiAvailable: boolean }
+): { status: "Flagged" | "Verified"; riskLevel: string; ruleTrace: Record<string, unknown> } {
+  const trace = result.rule_trace ?? {};
+  const rules = Array.isArray(trace.rules_fired) ? [...(trace.rules_fired as string[])] : [];
+
+  let riskLevel: string = result.risk_level;
+  // Not `else if`: both reasons are worth recording
+  if (context.priorEvidence && isLowRisk(result.risk_level)) {
+    riskLevel = "Medium";
+    rules.push("override_prior_evidence_review");
+  }
+  if (!context.aiAvailable) {
+    // Without AI evidence the case can be neither cleared nor called manipulated
+    riskLevel = "Medium";
+    rules.push("override_ai_unavailable");
+  }
+
+  const status = isElevatedRisk(riskLevel) ? "Flagged" : "Verified";
+  return {
+    status,
+    riskLevel,
+    ruleTrace: {
+      ...trace,
+      rules_fired: rules,
+      decision: {
+        ...((trace.decision as Record<string, unknown> | undefined) ?? {}),
+        trust_score: result.trust_score,
+        risk_level: riskLevel,
+        legacy_risk_level: LEGACY[riskLevel as RiskBand] ?? result.legacy_risk_level,
+        recommended_case_status: status,
       },
     },
   };
@@ -199,24 +304,25 @@ export async function getTrustScore(
   }
 }
 
+/** Live-session trust (6.13 - 6.16): latest frame forgery scores, oldest first. */
 export async function getRollingTrustScore(
   frameScores: number[]
-): Promise<RollingTrustResult | null> {
+): Promise<RollingTrustResult> {
   try {
     const res = await fetch(`${DECISION_ENGINE_URL}/trust-score/rolling`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ frame_scores: frameScores }),
+      body: JSON.stringify({ frame_scores: frameScores.slice(-ROLLING_WINDOW) }),
       signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) {
-      console.warn(`[decision-engine] /trust-score/rolling returned ${res.status}`);
-      return null;
+      console.warn(`[decision-engine] /trust-score/rolling returned ${res.status} — using local fallback`);
+      return calculateRollingTrustLocal(frameScores);
     }
     return (await res.json()) as RollingTrustResult;
   } catch (err) {
-    console.warn("[decision-engine] /trust-score/rolling unreachable:", err);
-    return null;
+    console.warn("[decision-engine] /trust-score/rolling unreachable — local fallback:", err);
+    return calculateRollingTrustLocal(frameScores);
   }
 }
 
