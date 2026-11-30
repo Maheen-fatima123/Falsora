@@ -1,6 +1,25 @@
 import { prisma } from "../db";
 import crypto from "node:crypto";
 
+/**
+ * Hash of one audit entry. Covers the previous hash, case, user, action and time;
+ * metadata is not included.
+ */
+export function computeAuditHash(entry: {
+  previousHash: string | null;
+  caseId: string;
+  userId: string;
+  action: string;
+  timestamp: Date;
+}): string {
+  return crypto
+    .createHash("sha256")
+    .update(
+      `${entry.previousHash ?? ""}${entry.caseId}${entry.userId}${entry.action}${entry.timestamp.toISOString()}`
+    )
+    .digest("hex");
+}
+
 export async function appendAuditLog({
   caseId,
   userId,
@@ -23,9 +42,7 @@ export async function appendAuditLog({
     const timestamp = new Date();
 
     // 2. Compute the new hash for tamper-evidence
-    // Format: SHA256(previousHash + caseId + userId + action + timestamp.toISOString())
-    const dataToHash = `${previousHash}${caseId}${userId}${action}${timestamp.toISOString()}`;
-    const newHash = crypto.createHash("sha256").update(dataToHash).digest("hex");
+    const newHash = computeAuditHash({ previousHash, caseId, userId, action, timestamp });
 
     // 3. Insert the new log entry
     const logEntry = await prisma.auditLog.create({

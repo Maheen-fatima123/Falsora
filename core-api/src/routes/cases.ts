@@ -21,7 +21,7 @@ import {
   canDeleteCase,
   canReviewCase,
 } from "../utils/caseAccess";
-import { verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
+import { verdictFromReview, writeCaseVerdict } from "../utils/verdicts";
 import { autoAssignReviewer } from "../utils/autoAssign";
 import {
   ensurePublicMediaUrl,
@@ -29,11 +29,16 @@ import {
 } from "../utils/evidenceAssets";
 import {
   createVerificationJob,
-  scheduleVerificationPipeline,
+  enqueueVerification,
+  MAX_ATTEMPTS,
+  rerunVerification,
   stageProgress,
-  updateJobStage,
 } from "../services/verificationPipeline";
-import { notifyCaseEvent } from "../utils/notify";
+import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
+import { deleteReportFile } from "../utils/reportStorage";
+import { decisionReasons } from "../services/decisionRules";
+import { notifyCaseEvent, notifyUsers } from "../utils/notify";
+import { actorLabel } from "../utils/notificationEvents";
 import reportsRouter from "./reports";
 
 const router = Router();
@@ -41,7 +46,14 @@ const router = Router();
 const CASE_DELETE_ROLES = ["Administrator", "User"] as const;
 
 /** Permanently remove a case and every row that references it (FKs are RESTRICT). */
-async function hardDeleteCase(caseId: string): Promise<void> {
+async function hardDeleteCase(
+  caseId: string,
+  actor: AuthenticatedRequest["user"]
+): Promise<void> {
+  const owners = await prisma.case.findUnique({
+    where: { id: caseId },
+    select: { title: true, createdBy: true, assignedTo: true },
+  });
   const media = await prisma.mediaAsset.findMany({
     where: { caseId },
     select: { id: true, storageUrl: true },
@@ -52,6 +64,7 @@ async function hardDeleteCase(caseId: string): Promise<void> {
     select: { id: true },
   });
   const sessionIds = sessions.map((s) => s.id);
+  const reports = await prisma.report.findMany({ where: { caseId }, select: { pdfUrl: true } });
 
   await prisma.$transaction(async (tx) => {
     if (sessionIds.length > 0) {
@@ -83,6 +96,22 @@ async function hardDeleteCase(caseId: string): Promise<void> {
     await tx.case.delete({ where: { id: caseId } });
   });
 
+  if (owners) {
+    void notifyUsers(
+      [owners.createdBy, owners.assignedTo],
+      {
+        event: "CASE_DELETED",
+        caseId,
+        caseTitle: owners.title,
+        actor: actorLabel(actor?.role),
+        linkCase: false,
+      },
+      actor?.userId
+    );
+  }
+
+  for (const r of reports) deleteReportFile(r.pdfUrl);
+
   for (const m of media) {
     if (m.storageUrl?.startsWith("/uploads/")) {
       const filePath = path.join(process.cwd(), m.storageUrl.replace(/^\//, ""));
@@ -93,6 +122,29 @@ async function hardDeleteCase(caseId: string): Promise<void> {
       }
     }
   }
+}
+
+/** Alert the new reviewer, and the previous one when a case changes hands (6.12). */
+async function notifyAssignment(opts: {
+  caseId: string;
+  caseTitle: string;
+  previousReviewerId: string | null;
+  reviewerId: string;
+  actor: AuthenticatedRequest["user"];
+}): Promise<void> {
+  if (opts.previousReviewerId === opts.reviewerId) return;
+  const base = {
+    caseId: opts.caseId,
+    caseTitle: opts.caseTitle,
+    actor: actorLabel(opts.actor?.role),
+  };
+  await notifyUsers([opts.reviewerId], { ...base, event: "CASE_ASSIGNED" });
+  // No link: the previous reviewer can no longer open the case.
+  await notifyUsers(
+    [opts.previousReviewerId],
+    { ...base, event: "CASE_REASSIGNED", linkCase: false },
+    opts.actor?.userId
+  );
 }
 
 // Ensure uploads directory exists
@@ -177,46 +229,6 @@ function getHammingDistance(hash1: string, hash2: string): number {
   return distance;
 }
 
-/**
- * Source Integrity Score computation based on EXIF fields.
- *
- * §6.5 note: social platforms often strip EXIF — treat absence as
- * "Inconclusive", not "Suspicious". Only flag editing software as tampered.
- */
-function analyzeSourceIntegrity(exifData: any) {
-  if (!exifData || Object.keys(exifData).length === 0) {
-    return {
-      integrityScore: 0.50,
-      deviceFingerprint: "Unknown — Metadata Not Present",
-      softwareFlag: "No EXIF metadata found (inconclusive — common on web/social images)",
-      isTampered: false, // absence of EXIF is inconclusive, not evidence of tampering
-    };
-  }
-
-  const software = (exifData.Software || "").toString().toLowerCase();
-  const model = exifData.Model || exifData.Make || "Standard Digital Camera";
-  let score = 0.95;
-  let softwareFlag = "Original Camera Capture";
-  let isTampered = false;
-
-  const editingTools = ["photoshop", "gimp", "canva", "adobe", "lightroom", "paint.net", "snapseed", "facetune"];
-  for (const tool of editingTools) {
-    if (software.includes(tool)) {
-      score = 0.35;
-      softwareFlag = `Post-processing Software Detected (${exifData.Software})`;
-      isTampered = true;
-      break;
-    }
-  }
-
-  return {
-    integrityScore: score,
-    deviceFingerprint: model,
-    softwareFlag,
-    isTampered,
-  };
-}
-
 // Memory Fallback Store if DB connection fails or DB is empty
 let memoryCases = [
   { id: "CAS-142", subject: "Deepfake Detection - Politician Speech", title: "Deepfake Detection - Politician Speech", status: "Flagged", date: "2026-08-12", createdAt: new Date("2026-08-12"), confidence: "98%" },
@@ -287,7 +299,7 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
       const asset = c.mediaAssets[0];
       const sha256 =
         asset?.fingerprints[0]?.sha256 ||
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        null;
       const trustPct =
         typeof c.trustScore === "number" ? `${Math.round(c.trustScore * 100)}%` : null;
       return {
@@ -298,7 +310,7 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
         date: c.createdAt.toISOString().split("T")[0],
         confidence:
           trustPct ??
-          (c.status === "Flagged" ? "98%" : c.status === "Verified" ? "99%" : "..."),
+          (c.status === "Analyzing" ? "..." : "N/A"),
         trustScore: c.trustScore,
         riskLevel: c.riskLevel,
         createdBy: c.createdBy,
@@ -342,8 +354,8 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
       include: {
         author: { select: { id: true, name: true, email: true, role: { select: { name: true } } } },
         assignedReviewer: { select: { id: true, name: true, email: true } },
-        verdicts: { orderBy: { decidedAt: "desc" }, take: 5 },
-        jobs: { orderBy: { updatedAt: "desc" }, take: 1 },
+        verdicts: { orderBy: { decidedAt: "desc" } },
+        jobs: { orderBy: [{ createdAt: "desc" }, { updatedAt: "desc" }], take: 1 },
         mediaAssets: {
           include: {
             fingerprints: true,
@@ -378,7 +390,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
     const asset = dbCase.mediaAssets[0];
     const sha256 =
       asset?.fingerprints[0]?.sha256 ||
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+      null;
 
     const exifJson = asset?.sourceMetadata?.exifJson || null;
     const integrityAnalysis = analyzeSourceIntegrity(exifJson);
@@ -419,6 +431,11 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
 
     const accessMode = accessModeForAuthorRole(dbCase.author?.role?.name);
     const latestVerdict = dbCase.verdicts[0] || null;
+    // The 6.8 explanation must stay visible after a reviewer adds their verdict
+    const engineVerdict =
+      dbCase.verdicts.find(
+        (v) => (v.ruleTraceJson as { source?: string } | null)?.source !== "human_review"
+      ) || null;
     const latestJob = dbCase.jobs[0] || null;
 
     return res.json({
@@ -432,11 +449,9 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
         confidence:
           typeof dbCase.trustScore === "number"
             ? `${Math.round(dbCase.trustScore * 100)}%`
-            : dbCase.status === "Flagged"
-              ? "98%"
-              : dbCase.status === "Verified"
-                ? "99%"
-                : "...",
+            : dbCase.status === "Analyzing"
+              ? "..."
+              : "N/A",
         trustScore: dbCase.trustScore,
         riskLevel: dbCase.riskLevel,
         decision: {
@@ -451,7 +466,8 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
                 : dbCase.riskLevel === "High"
                   ? "High-Risk"
                   : dbCase.riskLevel,
-          ruleTrace: latestVerdict?.ruleTraceJson || null,
+          ruleTrace: engineVerdict?.ruleTraceJson || null,
+          reasons: decisionReasons(engineVerdict?.ruleTraceJson),
           finalVerdict: latestVerdict?.finalVerdict || null,
         },
         verificationJob: latestJob
@@ -460,6 +476,8 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
               status: latestJob.status,
               stage: latestJob.stage,
               errorLog: latestJob.errorLog,
+              attempts: latestJob.attempts,
+              maxAttempts: MAX_ATTEMPTS,
               progress: stageProgress(latestJob.stage, latestJob.status),
               updatedAt: latestJob.updatedAt,
             }
@@ -479,8 +497,8 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
           : null,
         sha256,
         mediaUrl: asset ? asset.storageUrl : undefined,
-        resolution: asset?.resolution || "1920x1080",
-        format: asset?.fileType || "image/png",
+        resolution: asset?.resolution ?? null,
+        format: asset?.fileType ?? null,
         exifData: exifJson,
         deviceFingerprint:
           asset?.sourceMetadata?.deviceFingerprint || integrityAnalysis.deviceFingerprint,
@@ -547,6 +565,7 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
       where: { id: caseId },
       select: {
         id: true,
+        title: true,
         status: true,
         createdBy: true,
         assignedTo: true,
@@ -636,17 +655,11 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
 
     // Human decision → Verdict row
     if (status === "Verified" || status === "Flagged") {
-      const mapped = verdictFromRisk(
-        status === "Verified" ? "Low" : currentCase.riskLevel || "High",
-        status
-      );
       await writeCaseVerdict({
         caseId,
-        finalVerdict: mapped.finalVerdict,
-        confidence:
-          typeof currentCase.trustScore === "number"
-            ? currentCase.trustScore
-            : mapped.confidence,
+        finalVerdict: verdictFromReview(status),
+        // A human decision is final, not a probability
+        confidence: 1,
         ruleTrace: {
           source: "human_review",
           actor: userId,
@@ -655,6 +668,44 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
           toStatus: status,
           comment: comment || null,
         },
+      });
+    }
+
+    // 6.12 — tell the people affected, but not whoever made the change
+    if (status) {
+      const base = {
+        caseId,
+        caseTitle: currentCase.title,
+        actor: actorLabel(role),
+        // Clicking the same decision twice should not alert twice
+        dedupeMs: 60_000,
+      };
+      const uploader = currentCase.createdBy;
+      const involved = [uploader, updatedCase.assignedTo];
+      const changed = status !== currentCase.status;
+
+      if (changed && status === "Archived") {
+        await notifyUsers(involved, { ...base, event: "CASE_ARCHIVED" }, userId);
+      } else if (changed && (currentCase.status === "Archived" || status === "Analyzing")) {
+        await notifyUsers(
+          involved,
+          { ...base, event: "CASE_REOPENED", extra: `now ${status}` },
+          userId
+        );
+      } else if (changed && status === "Verified") {
+        await notifyUsers([uploader], { ...base, event: "CASE_VERIFIED" }, userId);
+      } else if (status === "Flagged") {
+        // Flagged → Flagged is a reviewer confirming the AI's flag
+        await notifyUsers([uploader], { ...base, event: "REVIEW_FLAGGED" }, userId);
+      }
+    }
+    if (assignedTo) {
+      await notifyAssignment({
+        caseId,
+        caseTitle: currentCase.title,
+        previousReviewerId: currentCase.assignedTo,
+        reviewerId: assignedTo,
+        actor: req.user,
       });
     }
 
@@ -705,7 +756,7 @@ router.post(
             failed.push({ id: caseId, reason: "Not allowed to delete this case" });
             continue;
           }
-          await hardDeleteCase(caseId);
+          await hardDeleteCase(caseId, req.user);
           deleted.push(caseId);
         } catch (err: any) {
           console.error(`Failed to delete case ${caseId}:`, err);
@@ -753,11 +804,47 @@ router.delete(
         });
       }
 
-      await hardDeleteCase(caseId);
+      await hardDeleteCase(caseId, req.user);
       return res.json({ success: true, message: "Case deleted successfully." });
     } catch (error) {
       console.error("Error in DELETE /api/cases/:id:", error);
       return res.status(500).json({ success: false, message: "Failed to delete case." });
+    }
+  }
+);
+
+/**
+ * POST /api/cases/:id/reanalyze
+ * Run the verification pipeline again on a Flagged case (6.9), for example after
+ * the AI engine was offline. Administrators and the assigned reviewer.
+ */
+router.post(
+  "/:id/reanalyze",
+  requireRole(["Administrator", "Reviewer"]),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const caseId = req.params.id as string;
+      const user = req.user!;
+      const found = await prisma.case.findUnique({
+        where: { id: caseId },
+        select: { assignedTo: true },
+      });
+      if (!found) {
+        return res.status(404).json({ success: false, message: "Case not found." });
+      }
+      if (user.role !== "Administrator" && found.assignedTo !== user.userId) {
+        return res
+          .status(403)
+          .json({ success: false, message: "Only the assigned reviewer can run the analysis again." });
+      }
+      const { error } = await rerunVerification(caseId);
+      if (error) return res.status(409).json({ success: false, message: error });
+
+      await appendAuditLog({ caseId, userId: user.userId, action: "RERUN_ANALYSIS" });
+      return res.status(202).json({ success: true, message: "Analysis started again." });
+    } catch (error) {
+      console.error("Error in POST /api/cases/:id/reanalyze:", error);
+      return res.status(500).json({ success: false, message: "Failed to run the analysis again." });
     }
   }
 );
@@ -790,6 +877,14 @@ router.post(
         });
       }
 
+      const before = await prisma.case.findUnique({
+        where: { id: caseId },
+        select: { title: true, assignedTo: true },
+      });
+      if (!before) {
+        return res.status(404).json({ success: false, message: "Case not found." });
+      }
+
       const updatedCase = await prisma.case.update({
         where: { id: caseId },
         data: { assignedTo: reviewerId },
@@ -802,17 +897,13 @@ router.post(
         metadataJson: { reviewerId },
       });
 
-      try {
-        await prisma.notification.create({
-          data: {
-            userId: reviewerId,
-            type: "CASE_ASSIGNED",
-            message: `You were assigned case ${caseId} by an administrator.`,
-          },
-        });
-      } catch {
-        /* ignore */
-      }
+      await notifyAssignment({
+        caseId,
+        caseTitle: before.title,
+        previousReviewerId: before.assignedTo,
+        reviewerId,
+        actor: req.user,
+      });
 
       return res.json({ success: true, message: "Case assigned.", data: updatedCase });
     } catch (error) {
@@ -1007,7 +1098,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
       confidence: duplicateInfo?.isDuplicate ? "100%" : "...",
       mediaPath: storageUrl,
       mediaUrl: storageUrl,
-      sha256: sha256Checksum || "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      sha256: sha256Checksum || null,
       dhash: dhashHex,
       exifData,
       integrityAnalysis,
@@ -1103,17 +1194,13 @@ router.post("/upload", (req: Request, res: Response, next) => {
         });
       }
 
-      // 6.9 — create VerificationJob + mark early stages
+      // 6.9 — queued in the database, so it survives a restart
       const job = await createVerificationJob(createdCase.id, mediaAssetId);
-      await updateJobStage(job.id, "UPLOAD", "PROCESSING");
-      await updateJobStage(job.id, "FINGERPRINT", "PROCESSING");
-      await updateJobStage(job.id, "INTEGRITY", "PROCESSING");
-
       newCaseItem.verificationJob = {
         id: job.id,
-        status: "PROCESSING",
-        stage: "INTEGRITY",
-        progress: stageProgress("INTEGRITY", "PROCESSING"),
+        status: job.status,
+        stage: job.stage,
+        progress: stageProgress(job.stage, job.status),
       };
 
       await notifyCaseEvent({
@@ -1121,7 +1208,6 @@ router.post("/upload", (req: Request, res: Response, next) => {
         caseId: createdCase.id,
         caseTitle: caseTitle,
         targetUserId: userId,
-        extra: accessMode,
       });
 
       // Cross-user duplicate starts Flagged — assign reviewer immediately
@@ -1132,32 +1218,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
         });
       }
 
-      const exifFlags: string[] = [];
-      if (integrityAnalysis?.isTampered) exifFlags.push("software_detected");
-      if (!exifData || Object.keys(exifData).length === 0) exifFlags.push("missing_exif");
-
-      // 6.9 orchestrated async pipeline (forgery → decision → status)
-      scheduleVerificationPipeline({
-        jobId: job.id,
-        caseId: createdCase.id,
-        caseTitle,
-        userId,
-        mediaAssetId,
-        fileBuffer,
-        analysisName,
-        analysisMime,
-        exifFlags,
-        integrityScore: integrityAnalysis?.integrityScore ?? null,
-        fingerprintMatch: !!duplicateInfo?.isDuplicate,
-        fingerprintKind:
-          duplicateInfo?.matchType === "EXACT_SHA256"
-            ? "exact"
-            : duplicateInfo?.isDuplicate
-              ? "near"
-              : null,
-        forceFlagged: !!duplicateInfo?.isDuplicate,
-        accessMode,
-      });
+      enqueueVerification(job.id);
     } catch (dbErr) {
       safeUnlink(preprocess.processedPath);
       console.error(

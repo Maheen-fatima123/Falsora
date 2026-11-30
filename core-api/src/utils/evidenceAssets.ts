@@ -4,6 +4,21 @@ import crypto from "node:crypto";
 
 const evidenceDir = path.join(process.cwd(), "uploads", "evidence");
 
+const mediaRoots: [prefix: string, dir: string][] = [
+  ["/uploads/", path.join(process.cwd(), "uploads")],
+  ["/gradcam/", path.join(process.cwd(), "..", "gradcam")],
+];
+
+/** Local file behind a stored media URL, or null if it points anywhere else. */
+export function mediaFile(url: string): string | null {
+  for (const [prefix, dir] of mediaRoots) {
+    if (!url.startsWith(prefix)) continue;
+    const file = path.resolve(dir, url.slice(prefix.length));
+    return file.startsWith(dir + path.sep) ? file : null;
+  }
+  return null;
+}
+
 function ensureEvidenceDir(): void {
   if (!fs.existsSync(evidenceDir)) {
     fs.mkdirSync(evidenceDir, { recursive: true });

@@ -1,8 +1,15 @@
 import { Router, type Request, type Response } from "express";
 import { prisma } from "../db";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { notifyLiveAlert } from "../utils/notify";
+import { dropMonitor } from "../services/streamQuality";
+import { autoAssignReviewer } from "../utils/autoAssign";
+import streamQualityRouter from "./streamQuality";
 
 const router = Router();
+
+// Stream quality monitoring (6.15)
+router.use("/:id/quality", requireAuth, streamQualityRouter);
 
 /**
  * GET /api/streams
@@ -80,16 +87,71 @@ router.post("/:id/end", requireAuth, async (req: AuthenticatedRequest, res: Resp
       include: { caseRef: true }
     });
     
-    // Also update the associated case status
-    await prisma.case.update({
-      where: { id: session.caseId },
-      data: { status: "Verified" } // Or whatever terminal status makes sense
+    dropMonitor(id);
+
+    // The video was not analysed, so a person decides: never auto-Verified (6.9)
+    const moved = await prisma.case.updateMany({
+      where: { id: session.caseId, status: "Analyzing" },
+      data: { status: "Flagged" },
     });
+    if (moved.count > 0) {
+      await autoAssignReviewer({
+        caseId: session.caseId,
+        triggeredByUserId: req.user?.userId ?? null,
+      });
+    }
 
     return res.json({ success: true, data: session });
   } catch (error) {
     console.error("Error ending stream:", error);
     return res.status(500).json({ success: false, message: "Failed to end stream session." });
+  }
+});
+
+/**
+ * POST /api/streams/:id/alerts
+ * Raise a live-session alert (6.12). Host or administrator only.
+ * Body: { event: "LIVE_HIGH_RISK" | "STREAM_QUALITY_POOR", detail?: string }
+ */
+router.post("/:id/alerts", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { event, detail } = req.body ?? {};
+    if (event !== "LIVE_HIGH_RISK" && event !== "STREAM_QUALITY_POOR") {
+      return res.status(400).json({
+        success: false,
+        message: "event must be LIVE_HIGH_RISK or STREAM_QUALITY_POOR.",
+      });
+    }
+
+    const session = await prisma.streamSession.findUnique({
+      where: { id: req.params.id as string },
+      include: { caseRef: true },
+    });
+    if (!session) {
+      return res.status(404).json({ success: false, message: "Session not found." });
+    }
+
+    // StreamSession.hostId is still a placeholder; the case reporter is the host.
+    const hostUserId = session.caseRef.reporterId;
+    if (req.user?.role !== "Administrator" && req.user?.userId !== hostUserId) {
+      return res.status(403).json({ success: false, message: "Not your session." });
+    }
+    if (session.status !== "ACTIVE") {
+      return res.status(409).json({ success: false, message: "Session is not active." });
+    }
+
+    await notifyLiveAlert({
+      event,
+      caseId: session.caseId,
+      caseTitle: session.caseRef.title,
+      hostUserId,
+      reviewerId: session.caseRef.assignedTo,
+      ...(typeof detail === "string" && detail ? { detail: detail.slice(0, 120) } : {}),
+    });
+    return res.status(202).json({ success: true, message: "Alert queued." });
+  } catch (error) {
+    console.error("Error raising stream alert:", error);
+    return res.status(500).json({ success: false, message: "Failed to raise alert." });
   }
 });
 
@@ -102,7 +164,14 @@ router.delete("/:id", requireAuth, async (req: AuthenticatedRequest, res: Respon
     const id = req.params.id as string;
     const session = await prisma.streamSession.findUnique({ where: { id } });
     if (session) {
-      await prisma.streamSession.delete({ where: { id } });
+      // Child rows have RESTRICT foreign keys, so they go first
+      await prisma.$transaction([
+        prisma.streamQualityLog.deleteMany({ where: { sessionId: id } }),
+        prisma.rollingScore.deleteMany({ where: { sessionId: id } }),
+        prisma.streamFrame.deleteMany({ where: { sessionId: id } }),
+        prisma.streamSession.delete({ where: { id } }),
+      ]);
+      dropMonitor(id);
       await prisma.case.delete({ where: { id: session.caseId } }).catch(() => {});
     }
     return res.json({ success: true, message: "Session removed." });

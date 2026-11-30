@@ -24,6 +24,7 @@ model User {
   assignedCases Case[]    @relation("CaseReviewer")
   auditLogs     AuditLog[]
   notifications Notification[]
+  notificationPreference NotificationPreference?
 
   @@map("users")
 }
@@ -100,6 +101,7 @@ model Case {
   jobs              VerificationJob[]
   reports           Report[]
   streamSessions    StreamSession[]
+  notifications     Notification[]
 
   @@map("cases")
 }
@@ -245,11 +247,17 @@ model VerificationJob {
   status    String // PENDING, PROCESSING, COMPLETED, FAILED
   stage     String // UPLOAD, FINGERPRINT, INTEGRITY, FORGERY, DECISION
   errorLog  String?  @map("error_log")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  attempts  Int      @default(0)
+  runToken  String?  @map("run_token") // owner of the current run; writes must match it
+  nextAttemptAt DateTime? @map("next_attempt_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at") // also the heartbeat while PROCESSING
 
   caseRef   Case       @relation(fields: [caseId], references: [id])
   mediaRef  MediaAsset @relation(fields: [mediaId], references: [id])
 
+  @@index([status])
+  @@index([caseId])
   @@map("verification_jobs")
 }
 
@@ -261,7 +269,10 @@ model Report {
   id          String   @id @default(uuid())
   caseId      String   @map("case_id")
   generatedBy String   @map("generated_by")
-  pdfUrl      String   @map("pdf_url")
+  pdfUrl      String   @map("pdf_url") // file name in private/reports, not a public URL
+  reportNumber String? @unique @map("report_number")
+  version     Int      @default(1)
+  sha256      String?  // of the PDF; null for reports made before this was recorded
   generatedAt DateTime @default(now()) @map("generated_at")
 
   caseRef     Case     @relation(fields: [caseId], references: [id])
@@ -290,14 +301,33 @@ model AnalyticsSnapshot {
 model Notification {
   id        String   @id @default(uuid())
   userId    String   @map("user_id")
+  caseId    String?  @map("case_id") // Cleared (not deleted) when the case is deleted
   type      String
+  severity  String   @default("info") // info | success | warning | critical
   message   String
   isRead    Boolean  @default(false) @map("is_read")
   createdAt DateTime @default(now()) @map("created_at")
 
   userRef   User     @relation(fields: [userId], references: [id])
+  caseRef   Case?    @relation(fields: [caseId], references: [id], onDelete: SetNull)
 
+  @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@index([caseId])
   @@map("notifications")
+}
+
+/// Per-user delivery settings. No row means the defaults below.
+model NotificationPreference {
+  userId           String   @id @map("user_id")
+  emailEnabled     Boolean  @default(false) @map("email_enabled")
+  emailMinSeverity String   @default("critical") @map("email_min_severity") // info | success | warning | critical
+  mutedTypes       String[] @default([]) @map("muted_types")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  userRef          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
 }
 
 // -----------------------------------------------------------------------------
@@ -335,13 +365,24 @@ model StreamFrame {
 model StreamQualityLog {
   id         String   @id @default(uuid())
   sessionId  String   @map("session_id")
-  bitrate    Float?
-  packetLoss Float?   @map("packet_loss")
+  bitrate    Float?   // kbps
+  packetLoss Float?   @map("packet_loss") // percent
   latencyMs  Float?   @map("latency_ms")
+  fps        Float?
+  width      Int?
+  height     Int?
+  brightness Float?   // 0 - 255
+  contrast   Float?
+  sharpness  Float?   // variance of the Laplacian; low = blurred
+  score      Float    @default(100) // 0 - 100
+  level      String   @default("GOOD") // GOOD | FAIR | POOR
+  qualityOk  Boolean  @default(true) @map("quality_ok")
+  issues     String[] @default([])
   timestamp  DateTime @default(now())
 
   sessionRef StreamSession @relation(fields: [sessionId], references: [id])
 
+  @@index([sessionId, timestamp])
   @@map("stream_quality_logs")
 }
 
