@@ -19,6 +19,7 @@ import streamsRoutes from './routes/streams';
 import analyticsRoutes from './routes/analytics';
 import notificationsRoutes from './routes/notifications';
 import { requireAuth } from './middleware/auth';
+import { startSnapshotSchedule } from './services/analyticsSnapshots';
 
 // Middleware
 app.use(cors({
@@ -55,4 +56,5 @@ app.get('/health', (req, res) => {
 // Start Server
 app.listen(port, () => {
   console.log(`🚀 Core API Server running at http://localhost:${port}`);
+  startSnapshotSchedule(); // 6.11 analytics history
 });

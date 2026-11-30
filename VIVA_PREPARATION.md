@@ -171,7 +171,11 @@ Weights (same in `decisionEngine.ts` local fallback and Python trust engine):
 
 Low → recommend **Verified**; Medium/High → **Flagged**.
 
-Also rule thresholds on forgery probability itself (e.g. ≥0.7 “high”, ≥0.4 “moderate”) for `rule_trace` explainability.
+**Evidence cap (applied after the weights):**
+- forgery ≥ 0.7 → trust is at most `1 - forgery`, so always **High**
+- 0.4 ≤ forgery < 0.7 → trust is at most `max(0.4, 1 - forgery)`, so never **Low**
+
+Why: metadata is easy to fake, so clean metadata must not cancel out AI evidence. Every rule used is saved in `rule_trace`.
 
 ### Why not “just use the raw AI score”?
 - Models output probabilities with noise; a hard cutoff + multi-signal fusion (forgery + EXIF + duplicate) matches the **scope’s decision intelligence** design.
@@ -207,10 +211,16 @@ Case event (upload / pipeline / assign / flag / fail)
 
 ## Q9. Are analytics hardcoded or connected to real cases?
 
-**Honest answer for viva: both exist — the dashboard page you open is still mock.**
+**Connected to real cases.** The page calls `GET /api/analytics/dashboard`, which calculates everything from Postgres.
 
-| Piece | Status |
-|-------|--------|
+- Filters: date range, status, risk. Exports: CSV and PDF.
+- Statistics: risk, status, forgery types, pipeline, reviewer performance, AI/reviewer agreement.
+- History: `AnalyticsSnapshot` rows (daily, weekly, monthly), refreshed hourly.
+- Access: `analytics:read` (Reviewer and Admin). Reviewers see only their own performance.
+
+**Viva line:** "Analytics are live aggregates from the cases table. Agreement with reviewers is not model accuracy, because reviewers mostly see flagged cases."
+
+-------|--------|
 | **`frontend/app/dashboard/analytics/page.tsx`** | **Hardcoded mock arrays** (`monthlyTrendData`, fake “14,290 scanned”, etc.) + Recharts. Does **not** call the API today. |
 | **`GET /api/analytics/dashboard`** in core-api | **Live** Prisma aggregates: `total_cases`, `by_status`, `by_risk_level`, 7-day `daily_trend`, `avg_trust_score` from real `cases` table. |
 | Admin overview / cases list | Connected to real DB (with demo fallback only if cases table empty). |

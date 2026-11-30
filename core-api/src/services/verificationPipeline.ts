@@ -9,14 +9,14 @@
 import { prisma } from "../db";
 import { appendAuditLog } from "../utils/audit";
 import { autoAssignReviewer } from "../utils/autoAssign";
-import { notifyCaseEvent } from "../utils/notify";
-import { verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
+import { notifyAdmins, notifyCaseEvent } from "../utils/notify";
+import { verdictConfidence, verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
 import {
   publishEvidenceFile,
   publishExplanationArtifacts,
 } from "../utils/evidenceAssets";
 import { analyzeForgery } from "./aiEngine";
-import { getTrustScore, isElevatedRisk } from "./decisionEngine";
+import { decideCase, getTrustScore } from "./decisionEngine";
 
 export const PIPELINE_STAGES = [
   "UPLOAD",
@@ -107,8 +107,18 @@ async function failPipeline(opts: {
     caseId: opts.caseId,
     caseTitle: opts.caseTitle,
     targetUserId: opts.userId,
-    extra: msg.slice(0, 120),
   });
+
+  // Technical detail goes to administrators, not to the uploader.
+  await notifyAdmins(
+    {
+      event: "PIPELINE_FAILED",
+      caseId: opts.caseId,
+      caseTitle: opts.caseTitle,
+      extra: msg.slice(0, 120),
+    },
+    opts.userId
+  );
 
   await autoAssignReviewer({
     caseId: opts.caseId,
@@ -169,7 +179,6 @@ async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
   );
 
   if (analysis?.forgery_result) {
-    aiAvailable = true;
     const fr = analysis.forgery_result;
     const deepfakeScore = fr.deepfake?.probability_fake ?? null;
     const tamperingScore = fr.tampering?.probability_tampered ?? null;
@@ -181,6 +190,8 @@ async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
     // decision engine, and the label describing it, must both come from
     // whichever branch is most suspicious (see issue #19). Ties keep the
     // earlier branch in this list.
+    // A reply in which no branch scored is the same as having no AI evidence
+    aiAvailable = [deepfakeScore, tamperingScore, syntheticScore].some((v) => v !== null);
     let manipulationType: string | null = null;
     const branches: Array<[string, number | null]> = [
       ["DEEPFAKE", deepfakeScore],
@@ -258,22 +269,10 @@ async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
     throw new Error("Decision engine returned no trust score");
   }
 
-  let finalStatus = isElevatedRisk(trustResult.risk_level)
-    ? "Flagged"
-    : "Verified";
-  let riskLevel = trustResult.risk_level;
-
-  // Prior-evidence / forced review path must not quietly become Verified
-  if (forceFlagged && finalStatus === "Verified") {
-    finalStatus = "Flagged";
-    riskLevel = riskLevel === "Low" ? "Medium" : riskLevel;
-  }
-
-  // AI down → never auto-Verified
-  if (!aiAvailable && finalStatus === "Verified") {
-    finalStatus = "Flagged";
-    riskLevel = "Medium";
-  }
+  const { status: finalStatus, riskLevel, ruleTrace } = decideCase(trustResult, {
+    priorEvidence: !!forceFlagged,
+    aiAvailable,
+  });
 
   await prisma.case.update({
     where: { id: caseId },
@@ -300,15 +299,15 @@ async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
     },
   });
 
-  const mapped = verdictFromRisk(riskLevel, finalStatus);
+  const finalVerdict = verdictFromRisk(riskLevel, finalStatus);
   await writeCaseVerdict({
     caseId,
     mediaId: mediaAssetId,
-    finalVerdict: mapped.finalVerdict,
-    confidence: trustResult.trust_score ?? mapped.confidence,
+    finalVerdict,
+    confidence: verdictConfidence(finalVerdict, trustResult.trust_score),
     ruleTrace: {
       source: "verification_orchestration_6_9",
-      ...(trustResult.rule_trace || {}),
+      ...ruleTrace,
       forgery_score: forgeryScore,
       accessMode,
       breakdown: trustResult.breakdown,
@@ -319,13 +318,22 @@ async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
 
   await updateJobStage(jobId, "DECISION", "COMPLETED");
 
+  const riskSummary = `risk ${riskLevel}, trust ${Math.round(trustResult.trust_score * 100)}%`;
   await notifyCaseEvent({
     event: finalStatus === "Flagged" ? "CASE_FLAGGED" : "ANALYSIS_COMPLETE",
     caseId,
     caseTitle,
     targetUserId: userId,
-    extra: `Risk ${riskLevel}, trust ${Math.round(trustResult.trust_score * 100)}%`,
+    extra: riskSummary,
+    ...(riskLevel === "High" ? { severity: "critical" as const } : {}),
   });
+
+  if (riskLevel === "High") {
+    await notifyAdmins(
+      { event: "HIGH_RISK_CASE", caseId, caseTitle, extra: riskSummary },
+      userId
+    );
+  }
 
   if (finalStatus === "Flagged") {
     await autoAssignReviewer({

@@ -17,6 +17,64 @@ Showcase set: **6.1 · 6.2 · 6.3 · 6.6 · 6.7 · 6.8 · 6.9 · 6.10**
 | 6.8 Decision Intelligence | **Done (batch 1)** | Low/Med/High + rule_trace + local fallback |
 | 6.9 Orchestration | **Done (batch 1)** | VerificationJob stages + timeout + step UI |
 | 6.10 Forensic Report | **Done (batch 1)** | Falsora PDF + Grad-CAM + DB-linked Report |
+| 6.11 Reporting & Analytics | **Done** | Real data, filters, exports, history |
+| 6.12 Notification & Alert | **Done** | Live trigger still to be called by 6.13/6.14 |
+| 6.15 Stream Quality | **Done** | Bitrate/loss and 6.16 hand-off wait for 6.14 |
+
+---
+
+## 6.11 Reporting & Analytics
+
+### Gaps addressed (2026-11-30)
+
+1. **Real data** - every placeholder number removed from the page.
+2. **Bugs** - Pending count, merged old/new risk names, days without cases.
+3. **Statistics** - forgery types, pipeline, AI/reviewer agreement, reviewer performance.
+4. **Filters** - date range (viewer's time zone), status, risk.
+5. **Exports** - CSV (one row per case) and PDF summary.
+6. **History** - daily/weekly/monthly `AnalyticsSnapshot` rows, refreshed hourly.
+7. **Security** - `analytics:read` required; reviewers see only their own performance and cases.
+
+Live sessions are excluded (not analysed yet). No schema change. Tests: `bun run test`.
+
+---
+
+## 6.15 Stream Quality Monitoring
+
+### Built (2026-11-30)
+
+1. **Measure** - browser: fps, resolution, latency, bitrate, packet loss; server: brightness, contrast, sharpness.
+2. **Decide** - `assessQuality()` gives score, GOOD/FAIR/POOR and `qualityOk`; `StreamQualityMonitor` needs 3 samples in a row to change state.
+3. **Store** - `StreamQualityLog` extended; `POST/GET /api/streams/:id/quality`.
+4. **Alert** - `STREAM_QUALITY_POOR` through 6.12 when quality degrades.
+5. **Screen** - `/dashboard/streams/:id` live monitor and session summary.
+6. **Also fixed** - deleting a session that has logs.
+
+### Integration for 6.14
+
+- Pass `isStreamQualityOk(sessionId)` as `quality_ok` to `/ai/frame/score`.
+- Pass the `RTCPeerConnection` to `useStreamQuality({ peerConnection })`.
+
+### Apply
+
+In `core-api`: `npx prisma db push`, `npx prisma generate`, then restart. Tests: `bun run test`.
+
+---
+
+## 6.12 Notification & Alert
+
+### Gaps addressed (2026-11-30)
+
+1. **Events** - reviewer decisions, reassignment, archive, reopen, delete, admin high-risk and pipeline-failure alerts.
+2. **Bugs** - duplicate CASE_FLAGGED removed, submit and assignment wording fixed.
+3. **Security** - read/delete limited to the owner; `case-event` is administrator only.
+4. **UI** - 10 s polling, unread badge, critical pop-up, filters, paging, delete, mark all read, open case.
+5. **Delivery** - saved severity, per-user preferences, optional SMTP email.
+6. **Live** - `POST /api/streams/:id/alerts` and `notifyLiveAlert()`; nothing calls them until 6.13-6.16 are wired up.
+
+### Apply
+
+In `core-api`: `bun install`, `npx prisma db push`, `npx prisma generate`, then hard-restart core-api, decision-engine and frontend.
 
 ---
 
@@ -64,6 +122,20 @@ Showcase set: **6.1 · 6.2 · 6.3 · 6.6 · 6.7 · 6.8 · 6.9 · 6.10**
 ---
 
 ## 6.8 Decision Intelligence Engine
+
+### Batch 2 (2026-11-30) - replaces the batch 1 scoring where they differ
+
+1. **Evidence cap** - forgery >= 70% is always High; 40-70% is never Low. Clean metadata no longer cancels AI evidence.
+2. **EXIF rules run** - named flags outrank the integrity score; the worst flag decides. Missing EXIF is 0.70.
+3. **No AI evidence** - a reply without any score is treated like AI down (review, INCONCLUSIVE), never Verified.
+4. **Overrides recorded** - duplicate and AI-unavailable rules are in `rule_trace`.
+5. **Verdicts** - confidence belongs to the verdict; a reviewer's decision is stored as theirs; the AI explanation stays visible after review.
+6. **Rolling trust** - last 5 frames, at least 3, no verdict below that, offline fallback.
+7. **UI** - plain-language reasons; invented 98%/99% confidence removed.
+8. **Tests** - `trust_vectors.json` shared by Python and TypeScript.
+
+Tests: `python -m unittest discover tests` (decision-engine), `bun run test` (core-api). No schema change. Existing cases keep their old scores.
+
 
 ### Gaps addressed (2026-09-27)
 

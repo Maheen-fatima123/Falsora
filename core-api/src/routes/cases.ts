@@ -21,7 +21,7 @@ import {
   canDeleteCase,
   canReviewCase,
 } from "../utils/caseAccess";
-import { verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
+import { verdictFromReview, writeCaseVerdict } from "../utils/verdicts";
 import { autoAssignReviewer } from "../utils/autoAssign";
 import {
   ensurePublicMediaUrl,
@@ -33,7 +33,8 @@ import {
   stageProgress,
   updateJobStage,
 } from "../services/verificationPipeline";
-import { notifyCaseEvent } from "../utils/notify";
+import { notifyCaseEvent, notifyUsers } from "../utils/notify";
+import { actorLabel } from "../utils/notificationEvents";
 import reportsRouter from "./reports";
 
 const router = Router();
@@ -41,7 +42,14 @@ const router = Router();
 const CASE_DELETE_ROLES = ["Administrator", "User"] as const;
 
 /** Permanently remove a case and every row that references it (FKs are RESTRICT). */
-async function hardDeleteCase(caseId: string): Promise<void> {
+async function hardDeleteCase(
+  caseId: string,
+  actor: AuthenticatedRequest["user"]
+): Promise<void> {
+  const owners = await prisma.case.findUnique({
+    where: { id: caseId },
+    select: { title: true, createdBy: true, assignedTo: true },
+  });
   const media = await prisma.mediaAsset.findMany({
     where: { caseId },
     select: { id: true, storageUrl: true },
@@ -83,6 +91,20 @@ async function hardDeleteCase(caseId: string): Promise<void> {
     await tx.case.delete({ where: { id: caseId } });
   });
 
+  if (owners) {
+    void notifyUsers(
+      [owners.createdBy, owners.assignedTo],
+      {
+        event: "CASE_DELETED",
+        caseId,
+        caseTitle: owners.title,
+        actor: actorLabel(actor?.role),
+        linkCase: false,
+      },
+      actor?.userId
+    );
+  }
+
   for (const m of media) {
     if (m.storageUrl?.startsWith("/uploads/")) {
       const filePath = path.join(process.cwd(), m.storageUrl.replace(/^\//, ""));
@@ -93,6 +115,29 @@ async function hardDeleteCase(caseId: string): Promise<void> {
       }
     }
   }
+}
+
+/** Alert the new reviewer, and the previous one when a case changes hands (6.12). */
+async function notifyAssignment(opts: {
+  caseId: string;
+  caseTitle: string;
+  previousReviewerId: string | null;
+  reviewerId: string;
+  actor: AuthenticatedRequest["user"];
+}): Promise<void> {
+  if (opts.previousReviewerId === opts.reviewerId) return;
+  const base = {
+    caseId: opts.caseId,
+    caseTitle: opts.caseTitle,
+    actor: actorLabel(opts.actor?.role),
+  };
+  await notifyUsers([opts.reviewerId], { ...base, event: "CASE_ASSIGNED" });
+  // No link: the previous reviewer can no longer open the case.
+  await notifyUsers(
+    [opts.previousReviewerId],
+    { ...base, event: "CASE_REASSIGNED", linkCase: false },
+    opts.actor?.userId
+  );
 }
 
 // Ensure uploads directory exists
@@ -298,7 +343,7 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
         date: c.createdAt.toISOString().split("T")[0],
         confidence:
           trustPct ??
-          (c.status === "Flagged" ? "98%" : c.status === "Verified" ? "99%" : "..."),
+          (c.status === "Analyzing" ? "..." : "N/A"),
         trustScore: c.trustScore,
         riskLevel: c.riskLevel,
         createdBy: c.createdBy,
@@ -342,7 +387,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
       include: {
         author: { select: { id: true, name: true, email: true, role: { select: { name: true } } } },
         assignedReviewer: { select: { id: true, name: true, email: true } },
-        verdicts: { orderBy: { decidedAt: "desc" }, take: 5 },
+        verdicts: { orderBy: { decidedAt: "desc" } },
         jobs: { orderBy: { updatedAt: "desc" }, take: 1 },
         mediaAssets: {
           include: {
@@ -419,6 +464,11 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
 
     const accessMode = accessModeForAuthorRole(dbCase.author?.role?.name);
     const latestVerdict = dbCase.verdicts[0] || null;
+    // The 6.8 explanation must stay visible after a reviewer adds their verdict
+    const engineVerdict =
+      dbCase.verdicts.find(
+        (v) => (v.ruleTraceJson as { source?: string } | null)?.source !== "human_review"
+      ) || null;
     const latestJob = dbCase.jobs[0] || null;
 
     return res.json({
@@ -432,11 +482,9 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
         confidence:
           typeof dbCase.trustScore === "number"
             ? `${Math.round(dbCase.trustScore * 100)}%`
-            : dbCase.status === "Flagged"
-              ? "98%"
-              : dbCase.status === "Verified"
-                ? "99%"
-                : "...",
+            : dbCase.status === "Analyzing"
+              ? "..."
+              : "N/A",
         trustScore: dbCase.trustScore,
         riskLevel: dbCase.riskLevel,
         decision: {
@@ -451,7 +499,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
                 : dbCase.riskLevel === "High"
                   ? "High-Risk"
                   : dbCase.riskLevel,
-          ruleTrace: latestVerdict?.ruleTraceJson || null,
+          ruleTrace: engineVerdict?.ruleTraceJson || null,
           finalVerdict: latestVerdict?.finalVerdict || null,
         },
         verificationJob: latestJob
@@ -547,6 +595,7 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
       where: { id: caseId },
       select: {
         id: true,
+        title: true,
         status: true,
         createdBy: true,
         assignedTo: true,
@@ -636,17 +685,11 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
 
     // Human decision → Verdict row
     if (status === "Verified" || status === "Flagged") {
-      const mapped = verdictFromRisk(
-        status === "Verified" ? "Low" : currentCase.riskLevel || "High",
-        status
-      );
       await writeCaseVerdict({
         caseId,
-        finalVerdict: mapped.finalVerdict,
-        confidence:
-          typeof currentCase.trustScore === "number"
-            ? currentCase.trustScore
-            : mapped.confidence,
+        finalVerdict: verdictFromReview(status),
+        // A human decision is final, not a probability
+        confidence: 1,
         ruleTrace: {
           source: "human_review",
           actor: userId,
@@ -655,6 +698,44 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
           toStatus: status,
           comment: comment || null,
         },
+      });
+    }
+
+    // 6.12 — tell the people affected, but not whoever made the change
+    if (status) {
+      const base = {
+        caseId,
+        caseTitle: currentCase.title,
+        actor: actorLabel(role),
+        // Clicking the same decision twice should not alert twice
+        dedupeMs: 60_000,
+      };
+      const uploader = currentCase.createdBy;
+      const involved = [uploader, updatedCase.assignedTo];
+      const changed = status !== currentCase.status;
+
+      if (changed && status === "Archived") {
+        await notifyUsers(involved, { ...base, event: "CASE_ARCHIVED" }, userId);
+      } else if (changed && (currentCase.status === "Archived" || status === "Analyzing")) {
+        await notifyUsers(
+          involved,
+          { ...base, event: "CASE_REOPENED", extra: `now ${status}` },
+          userId
+        );
+      } else if (changed && status === "Verified") {
+        await notifyUsers([uploader], { ...base, event: "CASE_VERIFIED" }, userId);
+      } else if (status === "Flagged") {
+        // Flagged → Flagged is a reviewer confirming the AI's flag
+        await notifyUsers([uploader], { ...base, event: "REVIEW_FLAGGED" }, userId);
+      }
+    }
+    if (assignedTo) {
+      await notifyAssignment({
+        caseId,
+        caseTitle: currentCase.title,
+        previousReviewerId: currentCase.assignedTo,
+        reviewerId: assignedTo,
+        actor: req.user,
       });
     }
 
@@ -705,7 +786,7 @@ router.post(
             failed.push({ id: caseId, reason: "Not allowed to delete this case" });
             continue;
           }
-          await hardDeleteCase(caseId);
+          await hardDeleteCase(caseId, req.user);
           deleted.push(caseId);
         } catch (err: any) {
           console.error(`Failed to delete case ${caseId}:`, err);
@@ -753,7 +834,7 @@ router.delete(
         });
       }
 
-      await hardDeleteCase(caseId);
+      await hardDeleteCase(caseId, req.user);
       return res.json({ success: true, message: "Case deleted successfully." });
     } catch (error) {
       console.error("Error in DELETE /api/cases/:id:", error);
@@ -790,6 +871,14 @@ router.post(
         });
       }
 
+      const before = await prisma.case.findUnique({
+        where: { id: caseId },
+        select: { title: true, assignedTo: true },
+      });
+      if (!before) {
+        return res.status(404).json({ success: false, message: "Case not found." });
+      }
+
       const updatedCase = await prisma.case.update({
         where: { id: caseId },
         data: { assignedTo: reviewerId },
@@ -802,17 +891,13 @@ router.post(
         metadataJson: { reviewerId },
       });
 
-      try {
-        await prisma.notification.create({
-          data: {
-            userId: reviewerId,
-            type: "CASE_ASSIGNED",
-            message: `You were assigned case ${caseId} by an administrator.`,
-          },
-        });
-      } catch {
-        /* ignore */
-      }
+      await notifyAssignment({
+        caseId,
+        caseTitle: before.title,
+        previousReviewerId: before.assignedTo,
+        reviewerId,
+        actor: req.user,
+      });
 
       return res.json({ success: true, message: "Case assigned.", data: updatedCase });
     } catch (error) {
@@ -1121,7 +1206,6 @@ router.post("/upload", (req: Request, res: Response, next) => {
         caseId: createdCase.id,
         caseTitle: caseTitle,
         targetUserId: userId,
-        extra: accessMode,
       });
 
       // Cross-user duplicate starts Flagged — assign reviewer immediately

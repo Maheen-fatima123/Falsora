@@ -21,14 +21,7 @@ from typing import List, Optional
 
 from modules.trust_engine import calculate_trust_score, calculate_rolling_trust
 from modules.orchestration import validate_status_transition
-from modules.notifications import (
-    format_case_submitted,
-    format_case_assigned,
-    format_case_flagged,
-    format_case_verified,
-    format_analysis_complete,
-    format_analysis_failed,
-)
+from modules.notifications import FORMATTERS
 
 app = FastAPI(
     title="Falsora Decision Engine",
@@ -69,11 +62,11 @@ class StatusValidateRequest(BaseModel):
 
 
 class NotificationFormatRequest(BaseModel):
-    event: str             # CASE_SUBMITTED | CASE_ASSIGNED | CASE_FLAGGED | CASE_VERIFIED
+    event: str             # one of modules.notifications.FORMATTERS
     case_id: str
     case_title: str
     actor: Optional[str] = "System"
-    extra: Optional[str] = None  # risk_level or verdict
+    extra: Optional[str] = None  # risk, verdict or error detail
 
 
 # ---------------------------------------------------------------------------
@@ -126,19 +119,7 @@ def format_notification(data: NotificationFormatRequest):
     core-api calls this to get message text, then persists the
     Notification row itself via Prisma.
     """
-    event = data.event.upper()
-
-    if event == "CASE_SUBMITTED":
-        return format_case_submitted(data.case_id, data.case_title, data.actor or "Unknown")
-    elif event == "CASE_ASSIGNED":
-        return format_case_assigned(data.case_id, data.case_title, data.actor or "Reviewer")
-    elif event == "CASE_FLAGGED":
-        return format_case_flagged(data.case_id, data.case_title, data.extra or "High-Risk")
-    elif event == "CASE_VERIFIED":
-        return format_case_verified(data.case_id, data.case_title, data.extra or "INCONCLUSIVE")
-    elif event == "ANALYSIS_COMPLETE":
-        return format_analysis_complete(data.case_id, data.case_title, data.extra or "")
-    elif event == "ANALYSIS_FAILED":
-        return format_analysis_failed(data.case_id, data.case_title, data.extra or "")
-    else:
+    formatter = FORMATTERS.get(data.event.upper())
+    if formatter is None:
         raise HTTPException(status_code=400, detail=f"Unknown event type: '{data.event}'")
+    return formatter(data.case_id, data.case_title, data.actor or "System", data.extra or "")
