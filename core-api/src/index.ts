@@ -19,6 +19,9 @@ import streamsRoutes from './routes/streams';
 import analyticsRoutes from './routes/analytics';
 import notificationsRoutes from './routes/notifications';
 import { requireAuth } from './middleware/auth';
+import { reportVerifyRouter } from './routes/reports';
+import { moveLegacyReports } from './utils/reportStorage';
+import { startSnapshotSchedule } from './services/analyticsSnapshots';
 
 // Middleware
 app.use(cors({
@@ -33,6 +36,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(cookieParser());
+moveLegacyReports(); // 6.10: reports must not be in the public folder
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 // Grad-CAM overlays (module 6.7) are written by the ai-engine process to
 // <repo root>/gradcam (falsora_ai.config.Config.paths.gradcam), not under
@@ -45,6 +49,7 @@ import { prisma } from './db';
 // Routes
 app.use('/api/auth', authRoutes);                           // public
 app.use('/api/cases', requireAuth, casesRoutes);            // protected
+app.use('/api/reports', requireAuth, reportVerifyRouter);     // protected
 app.use('/api/streams', requireAuth, streamsRoutes);        // protected
 app.use('/api/analytics', requireAuth, analyticsRoutes);   // protected
 app.use('/api/notifications', requireAuth, notificationsRoutes); // protected
@@ -55,4 +60,5 @@ app.get('/health', (req, res) => {
 // Start Server
 app.listen(port, () => {
   console.log(`🚀 Core API Server running at http://localhost:${port}`);
+  startSnapshotSchedule(); // 6.11 analytics history
 });
