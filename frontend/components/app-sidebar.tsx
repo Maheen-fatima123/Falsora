@@ -11,6 +11,7 @@ import {
   LogOut,
   Users,
   Bell,
+  Radio,
 } from "lucide-react";
 import {
   Sidebar,
@@ -21,11 +22,13 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useNotifications } from "@/components/notifications-provider";
 import { fetchApi } from "@/lib/api";
 import { navForRole, readStoredUser, sidebarLabel } from "@/lib/rbac";
 
@@ -37,10 +40,12 @@ const iconMap = {
   analytics: BarChart3,
   settings: Settings,
   bell: Bell,
+  streams: Radio,
 };
 
 export function AppSidebar() {
   const pathname = usePathname();
+  const { unread } = useNotifications();
   const [currentUser, setCurrentUser] = useState<{
     name: string;
     email: string;
@@ -119,6 +124,14 @@ export function AppSidebar() {
                       <Icon className="h-4 w-4" />
                       <span>{item.title}</span>
                     </SidebarMenuButton>
+                    {item.url === "/dashboard/alerts" && unread > 0 && (
+                      <SidebarMenuBadge
+                        className="rounded-full bg-destructive text-white peer-hover/menu-button:text-white peer-data-active/menu-button:text-white"
+                        aria-label={`${unread} unread notifications`}
+                      >
+                        {unread > 99 ? "99+" : unread}
+                      </SidebarMenuBadge>
+                    )}
                   </SidebarMenuItem>
                 );
               })}

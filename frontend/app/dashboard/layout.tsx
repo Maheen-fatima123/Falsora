@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { AppSidebar } from "@/components/app-sidebar";
+import { NotificationsProvider } from "@/components/notifications-provider";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
@@ -85,6 +86,12 @@ export default function DashboardLayout({
         subtitle: "Forensic analysis and deepfake inspection.",
       };
     }
+    if (pathname.startsWith("/dashboard/streams/")) {
+      return {
+        title: "Live Monitor",
+        subtitle: "Camera and connection quality for this session.",
+      };
+    }
     return {
       title: "Falsora",
       subtitle: "Advanced Deepfake Detection",
@@ -102,6 +109,7 @@ export default function DashboardLayout({
   }
 
   return (
+    <NotificationsProvider>
     <SidebarProvider>
       <div className="flex min-h-screen w-full bg-background overflow-hidden relative">
         <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-900/5 via-background to-background" />
@@ -139,5 +147,6 @@ export default function DashboardLayout({
         </main>
       </div>
     </SidebarProvider>
+    </NotificationsProvider>
   );
 }
