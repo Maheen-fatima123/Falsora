@@ -56,6 +56,31 @@ function generateTempPassword(): string {
 }
 
 /**
+ * GET /api/auth/ws-ticket
+ * Returns a short-lived JWT for WebSocket query-string auth (HttpOnly cookie
+ * cannot be read by browser JS).
+ */
+router.get("/ws-ticket", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const u = req.user!;
+    const token = jwt.sign(
+      {
+        userId: u.userId,
+        email: u.email,
+        role: u.role,
+        permissions: u.permissions || permissionsForRole(u.role),
+      },
+      JWT_SECRET,
+      { expiresIn: "15m" }
+    );
+    return res.json({ success: true, token, expiresIn: 900 });
+  } catch (err) {
+    console.error("ws-ticket error:", err);
+    return res.status(500).json({ success: false, error: "Failed to issue ticket" });
+  }
+});
+
+/**
  * POST /api/auth/login
  */
 router.post("/login", async (req: Request, res: Response) => {

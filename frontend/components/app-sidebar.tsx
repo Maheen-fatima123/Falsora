@@ -11,6 +11,7 @@ import {
   LogOut,
   Users,
   Bell,
+  Radio,
 } from "lucide-react";
 import {
   Sidebar,
@@ -37,6 +38,7 @@ const iconMap = {
   analytics: BarChart3,
   settings: Settings,
   bell: Bell,
+  live: Radio,
 };
 
 export function AppSidebar() {
