@@ -16,7 +16,7 @@ export default function DashboardLoading() {
       </div>
 
       <div className="flex flex-col items-center gap-1.5 text-center">
-        <h3 className="text-lg font-semibold font-heading tracking-wide">Titli Forensics Platform</h3>
+        <h3 className="text-lg font-semibold font-heading tracking-wide">Falsora Forensics Platform</h3>
         <p className="text-xs text-muted-foreground font-mono flex items-center gap-2">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> Loading workspace data...
         </p>

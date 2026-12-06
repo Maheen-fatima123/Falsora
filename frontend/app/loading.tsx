@@ -11,7 +11,7 @@ export default function GlobalLoading() {
       </div>
 
       <div className="flex flex-col items-center gap-1.5 text-center mt-2">
-        <h2 className="text-xl font-bold font-heading tracking-wider">TITLI FORENSICS</h2>
+        <h2 className="text-xl font-bold font-heading tracking-wider">FALSORA FORENSICS</h2>
         <p className="text-xs text-muted-foreground font-mono flex items-center gap-2">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> Synchronizing forensic engine...
         </p>
