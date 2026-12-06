@@ -112,26 +112,28 @@ export default function DashboardLayout({
     <NotificationsProvider>
     <SidebarProvider>
       <div className="flex min-h-screen w-full bg-background overflow-hidden relative">
-        <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-900/5 via-background to-background" />
+        <div className="pointer-events-none absolute inset-0 -z-10 fs-dots-ink [mask-image:linear-gradient(to_bottom,black,transparent_420px)]" />
+        <div className="pointer-events-none absolute -top-40 right-0 -z-10 h-80 w-[40rem] rounded-full bg-primary/10 blur-3xl" />
 
         <AppSidebar />
 
         <main className="flex-1 flex flex-col min-w-0">
-          <header className="flex h-14 items-center gap-4 border-b border-border/50 bg-background/80 px-6 backdrop-blur z-10 sticky top-0">
+          <header className="sticky top-0 z-10 flex h-16 items-center gap-4 border-b border-border/70 bg-background/70 px-6 backdrop-blur-xl">
             <SidebarTrigger />
             <div className="h-6 w-px bg-border/60 mx-2" />
             <div className="flex-1 flex flex-col justify-center">
-              <h1 className="text-sm font-semibold font-heading leading-tight">
+              <h1 className="font-heading text-base font-semibold leading-tight">
                 {currentPage.title}
               </h1>
-              <p className="text-[11px] text-muted-foreground leading-tight">
+              <p className="text-xs leading-tight text-muted-foreground">
                 {currentPage.subtitle}
               </p>
             </div>
             <div className="flex items-center gap-4">
               <Button
-                variant="ghost"
+                variant="outline"
                 size="icon"
+                className="h-9 w-9 rounded-xl"
                 onClick={() => setTheme(theme === "light" ? "dark" : "light")}
               >
                 <Sun className="h-4 w-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
@@ -141,7 +143,7 @@ export default function DashboardLayout({
             </div>
           </header>
 
-          <div className="flex-1 p-6 overflow-auto">
+          <div className="flex-1 overflow-auto p-6 lg:p-8">
             <div className="mx-auto max-w-7xl w-full">{children}</div>
           </div>
         </main>

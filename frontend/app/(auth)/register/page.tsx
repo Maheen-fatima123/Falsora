@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Fingerprint, AlertCircle, Loader2, Eye, EyeOff, CheckCircle2 } from "lucide-react";
+import { AlertCircle, Loader2, Eye, EyeOff, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -78,15 +78,11 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="flex flex-col items-center gap-6 w-full max-w-md mx-auto mt-12 mb-12">
-      <div className="flex items-center gap-2 text-primary">
-        <Fingerprint className="h-8 w-8" />
-        <span className="text-2xl font-bold tracking-wider">FALSORA</span>
-      </div>
+    <div className="flex w-full flex-col gap-6">
 
-      <Card className="w-full bg-background/60 backdrop-blur-xl border-border/50 shadow-2xl">
-        <CardHeader className="space-y-1 text-center">
-          <CardTitle className="text-2xl">Create a public account</CardTitle>
+      <Card className="w-full rounded-3xl border-0 bg-card/90 shadow-[0_30px_80px_-40px] shadow-primary/40 ring-1 ring-border backdrop-blur [--card-spacing:--spacing(7)]">
+        <CardHeader className="space-y-1">
+          <CardTitle className="font-heading text-3xl font-medium tracking-tight">Create a public account</CardTitle>
           <CardDescription>
             Public Verification Mode — upload suspicious images and get
             explainable analysis. Organizational roles (Reviewer / Admin) are
@@ -110,7 +106,7 @@ export default function RegisterPage() {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="bg-background/50"
+                className="h-11 rounded-xl bg-background/60"
                 disabled={isLoading}
               />
             </div>
@@ -124,7 +120,7 @@ export default function RegisterPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="bg-background/50"
+                className="h-11 rounded-xl bg-background/60"
                 disabled={isLoading}
               />
             </div>
@@ -139,7 +135,7 @@ export default function RegisterPage() {
                   minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="bg-background/50 pr-10"
+                  className="h-11 rounded-xl bg-background/60 pr-10"
                   disabled={isLoading}
                 />
                 <button
@@ -165,7 +161,7 @@ export default function RegisterPage() {
                 required
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="bg-background/50"
+                className="h-11 rounded-xl bg-background/60"
                 disabled={isLoading}
               />
             </div>
@@ -181,7 +177,7 @@ export default function RegisterPage() {
               </li>
             </ul>
 
-            <Button type="submit" className="w-full font-semibold mt-2" disabled={isLoading}>
+            <Button type="submit" className="mt-2 h-11 w-full rounded-xl text-base font-medium shadow-[0_12px_30px_-12px] shadow-primary/70" disabled={isLoading}>
               {isLoading ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />

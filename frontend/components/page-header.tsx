@@ -16,7 +16,7 @@ export function PageHeader({
   return (
     <div className={`flex flex-col sm:flex-row gap-2 items-start sm:items-center justify-between ${className}`}>
       <div>
-        <h2 className="text-3xl font-bold tracking-tight">{title}</h2>
+        <h2 className="font-heading text-3xl font-medium tracking-tight">{title}</h2>
         {description && (
           <p className="text-sm text-muted-foreground mt-1">{description}</p>
         )}

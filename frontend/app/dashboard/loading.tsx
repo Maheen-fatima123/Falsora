@@ -1,25 +1,20 @@
-import React from "react";
-import { Fingerprint, Loader2 } from "lucide-react";
+import { FalsoraMark } from "@/components/brand/logo";
 
 export default function DashboardLoading() {
   return (
-    <div className="flex-1 flex flex-col items-center justify-center min-h-[70vh] gap-4 animate-in fade-in duration-300">
-      <div className="relative flex items-center justify-center">
-        {/* Glowing aura */}
-        <div className="absolute inset-0 rounded-full bg-primary/20 blur-xl animate-pulse" />
-        
-        {/* Spinning Outer Ring */}
-        <div className="h-20 w-20 rounded-full border-2 border-primary/20 border-t-primary animate-spin" />
-        
-        {/* Central Logo */}
-        <Fingerprint className="h-9 w-9 text-primary absolute animate-pulse" />
+    <div className="flex min-h-[70vh] flex-1 flex-col items-center justify-center gap-5 animate-in fade-in duration-300">
+      <div className="relative grid h-24 w-24 place-items-center">
+        <div className="absolute inset-0 rounded-full border border-dashed border-primary/40 fs-spin-slow" />
+        <div className="relative overflow-hidden rounded-[12px]">
+          <FalsoraMark className="h-12 w-12" />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[12%] fs-scanline">
+            <div className="h-[2px] bg-white shadow-[0_0_10px_2px] shadow-white" />
+          </div>
+        </div>
       </div>
-
-      <div className="flex flex-col items-center gap-1.5 text-center">
-        <h3 className="text-lg font-semibold font-heading tracking-wide">Falsora Forensics Platform</h3>
-        <p className="text-xs text-muted-foreground font-mono flex items-center gap-2">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> Loading workspace data...
-        </p>
+      <div className="text-center">
+        <h3 className="font-heading text-lg font-semibold">Falsora Forensics Platform</h3>
+        <p className="mt-1 text-sm text-muted-foreground">Loading workspace data…</p>
       </div>
     </div>
   );
