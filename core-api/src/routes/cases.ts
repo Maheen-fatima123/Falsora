@@ -33,6 +33,9 @@ import {
   stageProgress,
   updateJobStage,
 } from "../services/verificationPipeline";
+import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
+import { deleteReportFile } from "../utils/reportStorage";
+import { decisionReasons } from "../services/decisionRules";
 import { notifyCaseEvent, notifyUsers } from "../utils/notify";
 import { actorLabel } from "../utils/notificationEvents";
 import reportsRouter from "./reports";
@@ -60,6 +63,7 @@ async function hardDeleteCase(
     select: { id: true },
   });
   const sessionIds = sessions.map((s) => s.id);
+  const reports = await prisma.report.findMany({ where: { caseId }, select: { pdfUrl: true } });
 
   await prisma.$transaction(async (tx) => {
     if (sessionIds.length > 0) {
@@ -104,6 +108,8 @@ async function hardDeleteCase(
       actor?.userId
     );
   }
+
+  for (const r of reports) deleteReportFile(r.pdfUrl);
 
   for (const m of media) {
     if (m.storageUrl?.startsWith("/uploads/")) {
@@ -222,46 +228,6 @@ function getHammingDistance(hash1: string, hash2: string): number {
   return distance;
 }
 
-/**
- * Source Integrity Score computation based on EXIF fields.
- *
- * §6.5 note: social platforms often strip EXIF — treat absence as
- * "Inconclusive", not "Suspicious". Only flag editing software as tampered.
- */
-function analyzeSourceIntegrity(exifData: any) {
-  if (!exifData || Object.keys(exifData).length === 0) {
-    return {
-      integrityScore: 0.50,
-      deviceFingerprint: "Unknown — Metadata Not Present",
-      softwareFlag: "No EXIF metadata found (inconclusive — common on web/social images)",
-      isTampered: false, // absence of EXIF is inconclusive, not evidence of tampering
-    };
-  }
-
-  const software = (exifData.Software || "").toString().toLowerCase();
-  const model = exifData.Model || exifData.Make || "Standard Digital Camera";
-  let score = 0.95;
-  let softwareFlag = "Original Camera Capture";
-  let isTampered = false;
-
-  const editingTools = ["photoshop", "gimp", "canva", "adobe", "lightroom", "paint.net", "snapseed", "facetune"];
-  for (const tool of editingTools) {
-    if (software.includes(tool)) {
-      score = 0.35;
-      softwareFlag = `Post-processing Software Detected (${exifData.Software})`;
-      isTampered = true;
-      break;
-    }
-  }
-
-  return {
-    integrityScore: score,
-    deviceFingerprint: model,
-    softwareFlag,
-    isTampered,
-  };
-}
-
 // Memory Fallback Store if DB connection fails or DB is empty
 let memoryCases = [
   { id: "CAS-142", subject: "Deepfake Detection - Politician Speech", title: "Deepfake Detection - Politician Speech", status: "Flagged", date: "2026-08-12", createdAt: new Date("2026-08-12"), confidence: "98%" },
@@ -332,7 +298,7 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
       const asset = c.mediaAssets[0];
       const sha256 =
         asset?.fingerprints[0]?.sha256 ||
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        null;
       const trustPct =
         typeof c.trustScore === "number" ? `${Math.round(c.trustScore * 100)}%` : null;
       return {
@@ -423,7 +389,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
     const asset = dbCase.mediaAssets[0];
     const sha256 =
       asset?.fingerprints[0]?.sha256 ||
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+      null;
 
     const exifJson = asset?.sourceMetadata?.exifJson || null;
     const integrityAnalysis = analyzeSourceIntegrity(exifJson);
@@ -500,6 +466,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
                   ? "High-Risk"
                   : dbCase.riskLevel,
           ruleTrace: engineVerdict?.ruleTraceJson || null,
+          reasons: decisionReasons(engineVerdict?.ruleTraceJson),
           finalVerdict: latestVerdict?.finalVerdict || null,
         },
         verificationJob: latestJob
@@ -527,8 +494,8 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
           : null,
         sha256,
         mediaUrl: asset ? asset.storageUrl : undefined,
-        resolution: asset?.resolution || "1920x1080",
-        format: asset?.fileType || "image/png",
+        resolution: asset?.resolution ?? null,
+        format: asset?.fileType ?? null,
         exifData: exifJson,
         deviceFingerprint:
           asset?.sourceMetadata?.deviceFingerprint || integrityAnalysis.deviceFingerprint,
@@ -1092,7 +1059,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
       confidence: duplicateInfo?.isDuplicate ? "100%" : "...",
       mediaPath: storageUrl,
       mediaUrl: storageUrl,
-      sha256: sha256Checksum || "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      sha256: sha256Checksum || null,
       dhash: dhashHex,
       exifData,
       integrityAnalysis,

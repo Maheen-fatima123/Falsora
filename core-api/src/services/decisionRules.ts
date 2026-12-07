@@ -22,6 +22,11 @@ const RULE_TEXT: Record<string, string> = {
   classify_high_risk_band: "Trust score is in the high-risk range",
 };
 
-export function ruleText(rule: string): string {
-  return RULE_TEXT[rule] ?? rule.replace(/_/g, " ");
+/** Reasons from a stored rule trace, in the order the rules were applied. */
+export function decisionReasons(ruleTrace: unknown): string[] {
+  const rules = (ruleTrace as { rules_fired?: unknown } | null)?.rules_fired;
+  if (!Array.isArray(rules)) return [];
+  return rules
+    .filter((r): r is string => typeof r === "string")
+    .map((r) => RULE_TEXT[r] ?? r.replace(/_/g, " "));
 }

@@ -181,6 +181,18 @@ Tests: `python -m unittest discover tests` (decision-engine), `bun run test` (co
 
 ## 6.10 Digital Forensic Report Generation
 
+### Batch 2 (2026-11-30) - replaces the browser-made PDF of batch 1
+
+1. **Server-made PDF** - `reportData.ts` reads the database, `reportPdf.ts` draws it. Uploaded PDFs are no longer accepted.
+2. **Contents** - verdict and its basis, full SHA-256, AI scores, decision reasons, metadata (no GPS), image/Grad-CAM/ELA, reviewer comments, audit trail with hash check, live sessions, limits.
+3. **Private files** - stored in `core-api/private/reports`, login and case access required. Old files are moved out of `/uploads/reports` at startup.
+4. **Integrity** - report number, version and SHA-256; an altered stored file is refused; `POST /api/reports/verify`.
+5. **Audit** - `GENERATE_REPORT` and `DOWNLOAD_REPORT`. Report files are deleted with their case.
+6. **No invented values** - placeholder hash, resolution, format and camera removed from the API and case page.
+
+Apply in `core-api`: `bun install`, `npx prisma db push`, `npx prisma generate`, restart.
+
+
 ### Gaps addressed (2026-09-27)
 
 1. **Branding**
