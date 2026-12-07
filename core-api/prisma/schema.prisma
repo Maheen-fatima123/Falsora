@@ -247,11 +247,17 @@ model VerificationJob {
   status    String // PENDING, PROCESSING, COMPLETED, FAILED
   stage     String // UPLOAD, FINGERPRINT, INTEGRITY, FORGERY, DECISION
   errorLog  String?  @map("error_log")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  attempts  Int      @default(0)
+  runToken  String?  @map("run_token") // owner of the current run; writes must match it
+  nextAttemptAt DateTime? @map("next_attempt_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at") // also the heartbeat while PROCESSING
 
   caseRef   Case       @relation(fields: [caseId], references: [id])
   mediaRef  MediaAsset @relation(fields: [mediaId], references: [id])
 
+  @@index([status])
+  @@index([caseId])
   @@map("verification_jobs")
 }
 

@@ -96,6 +96,7 @@ export default function CaseDetailPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentFrame, setCurrentFrame] = useState(142);
   const [isReportOpen, setIsReportOpen] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [analyzingProgress, setAnalyzingProgress] = useState(8);
   const [role, setRole] = useState<string>("Administrator");
   const [reviewers, setReviewers] = useState<any[]>([]);
@@ -202,7 +203,7 @@ export default function CaseDetailPage() {
       cancelled = true;
       stopPoll();
     };
-  }, [caseId]);
+  }, [caseId, reloadKey]);
 
   useEffect(() => {
     if (role !== "Administrator") return;
@@ -272,6 +273,26 @@ export default function CaseDetailPage() {
       if (refreshedData.success) setCaseDetails(refreshedData.data);
     } catch (e: any) {
       toast.error(e.message || "Action failed");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const rerunAnalysis = async () => {
+    setActionBusy(true);
+    try {
+      const res = await fetchApi(`http://localhost:4000/api/cases/${caseId}/reanalyze`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "The analysis could not be started");
+        return;
+      }
+      toast.success("Analysis started again");
+      setReloadKey((k) => k + 1);
+    } catch (e: any) {
+      toast.error(e.message || "The analysis could not be started");
     } finally {
       setActionBusy(false);
     }
@@ -1152,11 +1173,31 @@ export default function CaseDetailPage() {
                       );
                     })}
                   </div>
+                  {caseDetails?.verificationJob?.attempts > 1 && (
+                    <p className="text-[10px] text-muted-foreground">
+                      Attempt {Math.min(caseDetails.verificationJob.attempts, caseDetails.verificationJob.maxAttempts)} of{" "}
+                      {caseDetails.verificationJob.maxAttempts}
+                    </p>
+                  )}
                   {caseDetails?.verificationJob?.errorLog && (
                     <p className="text-[10px] text-red-500/90 font-mono break-words">
                       {caseDetails.verificationJob.errorLog}
                     </p>
                   )}
+                  {!analysisPending &&
+                    caseDetails?.status === "Flagged" &&
+                    !!caseDetails?.mediaUrl &&
+                    (role === "Administrator" ||
+                      (role === "Reviewer" && caseDetails.assignedTo)) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={actionBusy}
+                        onClick={() => void rerunAnalysis()}
+                      >
+                        Run analysis again
+                      </Button>
+                    )}
                 </>
               )}
             </CardContent>

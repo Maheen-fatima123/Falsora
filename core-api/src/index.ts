@@ -21,6 +21,7 @@ import notificationsRoutes from './routes/notifications';
 import { requireAuth } from './middleware/auth';
 import { reportVerifyRouter } from './routes/reports';
 import { moveLegacyReports } from './utils/reportStorage';
+import { startVerificationWorker } from './services/verificationPipeline';
 import { startSnapshotSchedule } from './services/analyticsSnapshots';
 
 // Middleware
@@ -60,5 +61,6 @@ app.get('/health', (req, res) => {
 // Start Server
 app.listen(port, () => {
   console.log(`🚀 Core API Server running at http://localhost:${port}`);
+  startVerificationWorker(); // 6.9 resume unfinished analyses
   startSnapshotSchedule(); // 6.11 analytics history
 });

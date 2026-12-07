@@ -80,6 +80,20 @@ In `core-api`: `bun install`, `npx prisma db push`, `npx prisma generate`, then 
 
 ## 6.9 Verification Orchestration
 
+### Batch 2 (2026-11-30) - replaces the in-memory pipeline of batch 1
+
+1. **Durable queue** - `VerificationJob` is the queue; unfinished jobs resume after a restart (heartbeat + sweep).
+2. **Retries** - 3 attempts with increasing waits for temporary failures; missing models and bad images are not retried.
+3. **No late overwrite** - each run owns a `runToken`; results are saved in one transaction only if it still owns the job.
+4. **Human decisions win** - a status set by a person during the analysis is kept.
+5. **Limits** - 2 analyses at once; a job that keeps crashing the server stops after 3 attempts.
+6. **Run again** - `POST /api/cases/:id/reanalyze` and a button on flagged cases (admin, assigned reviewer).
+7. **Failed analysis is Medium, not High** - no AI evidence means no claim of manipulation.
+8. **Live sessions** - ending one sends it to review; it is never auto-Verified.
+
+Apply in `core-api`: `npx prisma db push`, `npx prisma generate`, restart.
+
+
 ### Gaps addressed (2026-09-27)
 
 1. **Real VerificationJob tracking**

@@ -3,6 +3,7 @@ import { prisma } from "../db";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { notifyLiveAlert } from "../utils/notify";
 import { dropMonitor } from "../services/streamQuality";
+import { autoAssignReviewer } from "../utils/autoAssign";
 import streamQualityRouter from "./streamQuality";
 
 const router = Router();
@@ -88,11 +89,17 @@ router.post("/:id/end", requireAuth, async (req: AuthenticatedRequest, res: Resp
     
     dropMonitor(id);
 
-    // Also update the associated case status
-    await prisma.case.update({
-      where: { id: session.caseId },
-      data: { status: "Verified" } // Or whatever terminal status makes sense
+    // The video was not analysed, so a person decides: never auto-Verified (6.9)
+    const moved = await prisma.case.updateMany({
+      where: { id: session.caseId, status: "Analyzing" },
+      data: { status: "Flagged" },
     });
+    if (moved.count > 0) {
+      await autoAssignReviewer({
+        caseId: session.caseId,
+        triggeredByUserId: req.user?.userId ?? null,
+      });
+    }
 
     return res.json({ success: true, data: session });
   } catch (error) {

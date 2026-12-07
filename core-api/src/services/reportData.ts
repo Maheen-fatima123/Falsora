@@ -1,11 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import sharp from "sharp";
 import { prisma } from "../db";
 import { computeAuditHash } from "../utils/audit";
 import { accessModeForAuthorRole } from "../utils/caseAccess";
-import { parseExplanationMeta } from "../utils/evidenceAssets";
+import { mediaFile, parseExplanationMeta } from "../utils/evidenceAssets";
 import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
 import { decisionReasons } from "./decisionRules";
 
@@ -91,24 +90,10 @@ const ACTION_TEXT: Record<string, string> = {
   ASSIGN_REVIEWER: "Reviewer assigned",
   AUTO_ASSIGN_REVIEWER: "Reviewer assigned automatically",
   PIPELINE_FAILED: "Analysis failed",
+  RERUN_ANALYSIS: "Analysis requested again",
   GENERATE_REPORT: "Report generated",
   DOWNLOAD_REPORT: "Report downloaded",
 };
-
-const mediaRoots: [prefix: string, dir: string][] = [
-  ["/uploads/", path.join(process.cwd(), "uploads")],
-  ["/gradcam/", path.join(process.cwd(), "..", "gradcam")],
-];
-
-/** Local file behind a stored media URL, or null if it points anywhere else. */
-export function mediaFile(url: string): string | null {
-  for (const [prefix, dir] of mediaRoots) {
-    if (!url.startsWith(prefix)) continue;
-    const file = path.resolve(dir, url.slice(prefix.length));
-    return file.startsWith(dir + path.sep) ? file : null;
-  }
-  return null;
-}
 
 async function loadImage(title: string, note: string, url: string | null): Promise<ReportImage | null> {
   if (!url) return null;
