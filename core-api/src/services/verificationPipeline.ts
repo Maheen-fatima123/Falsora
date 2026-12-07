@@ -9,7 +9,7 @@
 import { prisma } from "../db";
 import { appendAuditLog } from "../utils/audit";
 import { autoAssignReviewer } from "../utils/autoAssign";
-import { notifyCaseEvent } from "../utils/notify";
+import { notifyAdmins, notifyCaseEvent } from "../utils/notify";
 import { verdictFromRisk, writeCaseVerdict } from "../utils/verdicts";
 import {
   publishEvidenceFile,
@@ -107,8 +107,18 @@ async function failPipeline(opts: {
     caseId: opts.caseId,
     caseTitle: opts.caseTitle,
     targetUserId: opts.userId,
-    extra: msg.slice(0, 120),
   });
+
+  // Technical detail goes to administrators, not to the uploader.
+  await notifyAdmins(
+    {
+      event: "PIPELINE_FAILED",
+      caseId: opts.caseId,
+      caseTitle: opts.caseTitle,
+      extra: msg.slice(0, 120),
+    },
+    opts.userId
+  );
 
   await autoAssignReviewer({
     caseId: opts.caseId,
@@ -319,13 +329,22 @@ async function runPipelineSteps(input: PipelineRunInput): Promise<void> {
 
   await updateJobStage(jobId, "DECISION", "COMPLETED");
 
+  const riskSummary = `risk ${riskLevel}, trust ${Math.round(trustResult.trust_score * 100)}%`;
   await notifyCaseEvent({
     event: finalStatus === "Flagged" ? "CASE_FLAGGED" : "ANALYSIS_COMPLETE",
     caseId,
     caseTitle,
     targetUserId: userId,
-    extra: `Risk ${riskLevel}, trust ${Math.round(trustResult.trust_score * 100)}%`,
+    extra: riskSummary,
+    ...(riskLevel === "High" ? { severity: "critical" as const } : {}),
   });
+
+  if (riskLevel === "High") {
+    await notifyAdmins(
+      { event: "HIGH_RISK_CASE", caseId, caseTitle, extra: riskSummary },
+      userId
+    );
+  }
 
   if (finalStatus === "Flagged") {
     await autoAssignReviewer({
