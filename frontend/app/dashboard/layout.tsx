@@ -42,7 +42,7 @@ const routeTitleMap: Record<string, { title: string; subtitle: string }> = {
   },
   "/dashboard/analytics": {
     title: "Analytics",
-    subtitle: "Platform usage, accuracy metrics, and detection trends.",
+    subtitle: "Case volumes, detections, and review performance.",
   },
   "/dashboard/settings": {
     title: "Users & Settings",

@@ -1,0 +1,411 @@
+{
+ "trust": [
+  {
+   "name": "genuine photo, original metadata",
+   "input": {
+    "forgery_score": 0.05,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.9575,
+   "risk_level": "Low",
+   "rule": "forgery_low_probability"
+  },
+  {
+   "name": "genuine photo, metadata stripped",
+   "input": {
+    "forgery_score": 0.05,
+    "exif_flags": [
+     "missing_exif"
+    ],
+    "integrity_score": 0.5,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.895,
+   "risk_level": "Low",
+   "rule": "exif_missing_inconclusive"
+  },
+  {
+   "name": "90% fake is High despite clean metadata",
+   "input": {
+    "forgery_score": 0.9,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.1,
+   "risk_level": "High",
+   "rule": "cap_strong_forgery_evidence"
+  },
+  {
+   "name": "95% fake is High despite clean metadata",
+   "input": {
+    "forgery_score": 0.95,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.05,
+   "risk_level": "High",
+   "rule": "cap_strong_forgery_evidence"
+  },
+  {
+   "name": "certain fake with perfect metadata",
+   "input": {
+    "forgery_score": 1.0,
+    "exif_flags": [],
+    "integrity_score": 1.0,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.0,
+   "risk_level": "High",
+   "rule": "cap_strong_forgery_evidence"
+  },
+  {
+   "name": "strong evidence starts at 70%",
+   "input": {
+    "forgery_score": 0.7,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.3,
+   "risk_level": "High",
+   "rule": "cap_strong_forgery_evidence"
+  },
+  {
+   "name": "just under 70% is Medium",
+   "input": {
+    "forgery_score": 0.69,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.4,
+   "risk_level": "Medium",
+   "rule": "cap_moderate_forgery_evidence"
+  },
+  {
+   "name": "50% with perfect metadata is not Low",
+   "input": {
+    "forgery_score": 0.5,
+    "exif_flags": [],
+    "integrity_score": 1.0,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.5,
+   "risk_level": "Medium",
+   "rule": "cap_moderate_forgery_evidence"
+  },
+  {
+   "name": "moderate evidence starts at 40%",
+   "input": {
+    "forgery_score": 0.4,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.6,
+   "risk_level": "Medium",
+   "rule": "cap_moderate_forgery_evidence"
+  },
+  {
+   "name": "just under 40% uses the plain weights",
+   "input": {
+    "forgery_score": 0.39,
+    "exif_flags": [],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.7535,
+   "risk_level": "Low",
+   "rule": "forgery_low_probability"
+  },
+  {
+   "name": "moderate evidence and edited metadata",
+   "input": {
+    "forgery_score": 0.6,
+    "exif_flags": [
+     "software_detected"
+    ],
+    "integrity_score": 0.35,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.4,
+   "risk_level": "Medium",
+   "rule": "exif_editing_software_detected"
+  },
+  {
+   "name": "moderate evidence, edited, duplicate",
+   "input": {
+    "forgery_score": 0.65,
+    "exif_flags": [
+     "software_detected"
+    ],
+    "integrity_score": 0.35,
+    "fingerprint_match": true,
+    "fingerprint_kind": "exact"
+   },
+   "trust_score": 0.3275,
+   "risk_level": "High",
+   "rule": "fingerprint_exact_duplicate"
+  },
+  {
+   "name": "flag outranks the integrity score",
+   "input": {
+    "forgery_score": 0.1,
+    "exif_flags": [
+     "software_detected"
+    ],
+    "integrity_score": 0.95,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.74,
+   "risk_level": "Low",
+   "rule": "exif_editing_software_detected"
+  },
+  {
+   "name": "worst of several flags decides",
+   "input": {
+    "forgery_score": 0.1,
+    "exif_flags": [
+     "missing_exif",
+     "software_detected"
+    ],
+    "integrity_score": null,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.74,
+   "risk_level": "Low",
+   "rule": "exif_editing_software_detected"
+  },
+  {
+   "name": "inconsistent dates",
+   "input": {
+    "forgery_score": 0.1,
+    "exif_flags": [
+     "timestamp_inconsistent"
+    ],
+    "integrity_score": null,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.8025,
+   "risk_level": "Low",
+   "rule": "exif_timestamp_inconsistent"
+  },
+  {
+   "name": "unknown flag without a score",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [
+     "something_new"
+    ],
+    "integrity_score": null,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.95,
+   "risk_level": "Low",
+   "rule": "exif_minor_unknown_flags"
+  },
+  {
+   "name": "unknown flag with a score",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [
+     "something_new"
+    ],
+    "integrity_score": 0.6,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.9,
+   "risk_level": "Low",
+   "rule": "exif_integrity_score_used"
+  },
+  {
+   "name": "no metadata information at all",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [],
+    "integrity_score": null,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 1.0,
+   "risk_level": "Low",
+   "rule": "exif_clean_no_flags"
+  },
+  {
+   "name": "exact duplicate",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [],
+    "integrity_score": null,
+    "fingerprint_match": true,
+    "fingerprint_kind": "exact"
+   },
+   "trust_score": 0.9175,
+   "risk_level": "Low",
+   "rule": "fingerprint_exact_duplicate"
+  },
+  {
+   "name": "near duplicate",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [],
+    "integrity_score": null,
+    "fingerprint_match": true,
+    "fingerprint_kind": "near"
+   },
+   "trust_score": 0.94,
+   "risk_level": "Low",
+   "rule": "fingerprint_near_duplicate"
+  },
+  {
+   "name": "duplicate of unknown kind",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [],
+    "integrity_score": null,
+    "fingerprint_match": true,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.925,
+   "risk_level": "Low",
+   "rule": "fingerprint_duplicate_unspecified"
+  },
+  {
+   "name": "kind is ignored without a match",
+   "input": {
+    "forgery_score": 0.0,
+    "exif_flags": [],
+    "integrity_score": null,
+    "fingerprint_match": false,
+    "fingerprint_kind": "exact"
+   },
+   "trust_score": 1.0,
+   "risk_level": "Low",
+   "rule": "fingerprint_no_prior_match"
+  },
+  {
+   "name": "out-of-range inputs are clamped",
+   "input": {
+    "forgery_score": 1.7,
+    "exif_flags": [],
+    "integrity_score": 5.0,
+    "fingerprint_match": false,
+    "fingerprint_kind": null
+   },
+   "trust_score": 0.0,
+   "risk_level": "High",
+   "rule": "forgery_high_probability"
+  }
+ ],
+ "rolling": [
+  {
+   "name": "no frames",
+   "frames": [],
+   "trust_score": null,
+   "risk_level": "Insufficient",
+   "frames_used": 0
+  },
+  {
+   "name": "too few frames",
+   "frames": [
+    0.1,
+    0.1
+   ],
+   "trust_score": null,
+   "risk_level": "Insufficient",
+   "frames_used": 2
+  },
+  {
+   "name": "steady genuine",
+   "frames": [
+    0.1,
+    0.1,
+    0.1
+   ],
+   "trust_score": 0.9,
+   "risk_level": "Low",
+   "frames_used": 3
+  },
+  {
+   "name": "steady fake",
+   "frames": [
+    0.9,
+    0.9,
+    0.9,
+    0.9,
+    0.9
+   ],
+   "trust_score": 0.1,
+   "risk_level": "High",
+   "frames_used": 5
+  },
+  {
+   "name": "newest frame weighs most",
+   "frames": [
+    0,
+    0,
+    1
+   ],
+   "trust_score": 0.4286,
+   "risk_level": "Medium",
+   "frames_used": 3
+  },
+  {
+   "name": "old frames are forgotten",
+   "frames": [
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "trust_score": 1.0,
+   "risk_level": "Low",
+   "frames_used": 5
+  },
+  {
+   "name": "long sessions don't overflow",
+   "frames": {
+    "repeat": 0.5,
+    "times": 5000
+   },
+   "trust_score": 0.5,
+   "risk_level": "Medium",
+   "frames_used": 5
+  },
+  {
+   "name": "out-of-range scores are clamped",
+   "frames": [
+    -1,
+    2,
+    2
+   ],
+   "trust_score": 0.1429,
+   "risk_level": "High",
+   "frames_used": 3
+  }
+ ]
+}
