@@ -40,7 +40,6 @@ import {
   rerunVerification,
   stageProgress,
 } from "../services/verificationPipeline";
-import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
 import { deleteReportFile } from "../utils/reportStorage";
 import { decisionReasons } from "../services/decisionRules";
 import { notifyCaseEvent, notifyUsers } from "../utils/notify";
