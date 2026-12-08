@@ -41,8 +41,8 @@ manifests/*.parquet
 *.mkv
 
 # ---- Model weights & artefacts ----
-models/
-checkpoints/
+# Ignore weight file types globally, but allow the shipped models/ and
+# checkpoints/ directories (efficientnet + tampering CNN artefacts).
 outputs/
 gradcam/
 optimization/*.onnx
@@ -52,6 +52,10 @@ optimization/*.onnx
 *.onnx
 *.tflite
 *.engine
+!models/
+!models/**
+!checkpoints/
+!checkpoints/**
 
 # ---- Python (extends the rules above) ----
 *.py[cod]
