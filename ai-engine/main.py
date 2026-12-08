@@ -38,12 +38,16 @@ from pydantic import BaseModel
 from falsora_ai.common.logging import get_logger
 from falsora_ai.contracts import EngineError
 from falsora_ai.engine_67.overlay import save_ela_evidence
+from falsora_ai.engine_616.rolling import RollingScoreEngine
 from falsora_ai.service.predict_frame import FramePredictor
 from falsora_ai.service.predict_static import StaticPredictor, decode_image
 
 logger = get_logger(__name__)
 
 _predictors: dict[str, Any] = {}
+# One RollingScoreEngine per live session_id (module 6.16). Owned here so
+# core-api's WebSocket (6.14) can call a single HTTP hop: predict → push.
+_rolling_engines: dict[str, RollingScoreEngine] = {}
 
 
 @asynccontextmanager
@@ -198,3 +202,52 @@ def score_frame(payload: FrameScoreRequest) -> dict[str, Any]:
         raise HTTPException(status_code=_engine_error_status(score), detail=score.model_dump(mode="json"))
 
     return score.model_dump(mode="json")
+
+
+@app.post("/ai/frame/live")
+def score_frame_live(payload: FrameScoreRequest) -> dict[str, Any]:
+    """Live path for production 6.14: FramePredictor then RollingScoreEngine.
+
+    Returns both the per-frame ``FrameScore`` and the smoothed
+    ``RollingScoreState`` so core-api can persist + push to the browser
+    without reimplementing module 6.16 in TypeScript.
+    """
+    import base64
+
+    predictor: FramePredictor = _require_predictor("frame", "FramePredictor")
+
+    try:
+        frame_bytes = base64.b64decode(payload.frame_data)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "decode_failed", "message": f"Invalid base64 frame_data: {exc}"},
+        ) from exc
+
+    score = predictor.predict(
+        frame_bytes,
+        session_id=payload.session_id,
+        frame_index=payload.frame_index,
+        quality_ok=payload.quality_ok,
+    )
+
+    if isinstance(score, EngineError):
+        raise HTTPException(status_code=_engine_error_status(score), detail=score.model_dump(mode="json"))
+
+    engine = _rolling_engines.get(payload.session_id)
+    if engine is None:
+        engine = RollingScoreEngine(session_id=payload.session_id)
+        _rolling_engines[payload.session_id] = engine
+
+    rolling = engine.push(score, image_bytes=frame_bytes)
+    return {
+        "frame_score": score.model_dump(mode="json"),
+        "rolling": rolling.model_dump(mode="json"),
+    }
+
+
+@app.delete("/ai/frame/live/{session_id}")
+def clear_live_session(session_id: str) -> dict[str, str]:
+    """Drop the in-memory rolling engine when a session ends (6.13)."""
+    _rolling_engines.pop(session_id, None)
+    return {"status": "cleared", "session_id": session_id}

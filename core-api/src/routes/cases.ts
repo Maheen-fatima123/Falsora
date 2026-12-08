@@ -2,9 +2,6 @@ import { Router, type Request, type Response } from "express";
 import multer from "multer";
 import path from "node:path";
 import fs from "node:fs";
-import crypto from "node:crypto";
-import exifr from "exifr";
-import sharp from "sharp";
 import { appendAuditLog } from "../utils/audit";
 import { validateStatusTransition } from "../services/decisionEngine";
 import { requireRole, type AuthenticatedRequest } from "../middleware/auth";
@@ -15,6 +12,15 @@ import {
   safeUnlink,
 } from "../media/validateUpload";
 import { validateAndPreprocessImage } from "../media/preprocessImage";
+import {
+  computeFingerprints,
+  findDuplicateHit,
+  recordDuplicateMatch,
+} from "../media/fingerprint";
+import {
+  analyzeImageSource,
+  analyzeSourceIntegrity,
+} from "../media/sourceIntegrity";
 import {
   accessModeForAuthorRole,
   canAccessCase,
@@ -34,7 +40,6 @@ import {
   rerunVerification,
   stageProgress,
 } from "../services/verificationPipeline";
-import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
 import { deleteReportFile } from "../utils/reportStorage";
 import { decisionReasons } from "../services/decisionRules";
 import { notifyCaseEvent, notifyUsers } from "../utils/notify";
@@ -180,54 +185,6 @@ const upload = multer({
     );
   },
 });
-
-/**
- * Compute Difference Hash (dHash) for an image buffer using Sharp.
- * Resizes to 9x8 grayscale, compares adjacent pixel intensities.
- */
-async function computeDHash(imageBuffer: Buffer): Promise<string | null> {
-  try {
-    const { data } = await sharp(imageBuffer)
-      .resize(9, 8, { fit: "fill" })
-      .grayscale()
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-
-    let binaryHash = "";
-    for (let row = 0; row < 8; row++) {
-      for (let col = 0; col < 8; col++) {
-        const left = data[row * 9 + col]!;
-        const right = data[row * 9 + col + 1]!;
-        binaryHash += left > right ? "1" : "0";
-      }
-    }
-    let hexHash = "";
-    for (let i = 0; i < 64; i += 4) {
-      hexHash += parseInt(binaryHash.substring(i, i + 4), 2).toString(16);
-    }
-    return hexHash;
-  } catch (err) {
-    return null;
-  }
-}
-
-/**
- * Compute Hamming distance between two 16-character hex dHashes
- */
-function getHammingDistance(hash1: string, hash2: string): number {
-  if (!hash1 || !hash2 || hash1.length !== hash2.length) return 64;
-  let distance = 0;
-  for (let i = 0; i < hash1.length; i++) {
-    const val1 = parseInt(hash1[i]!, 16);
-    const val2 = parseInt(hash2[i]!, 16);
-    let xor = val1 ^ val2;
-    while (xor > 0) {
-      distance += xor & 1;
-      xor >>= 1;
-    }
-  }
-  return distance;
-}
 
 // Memory Fallback Store if DB connection fails or DB is empty
 let memoryCases = [
@@ -392,8 +349,11 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
       asset?.fingerprints[0]?.sha256 ||
       null;
 
-    const exifJson = asset?.sourceMetadata?.exifJson || null;
-    const integrityAnalysis = analyzeSourceIntegrity(exifJson);
+    const exifJson = (asset?.sourceMetadata?.exifJson as Record<string, unknown> | null) || null;
+    const integrityAnalysis = analyzeSourceIntegrity(exifJson, {
+      gpsData: (asset?.sourceMetadata?.gpsData as any) || null,
+      c2paSignature: asset?.sourceMetadata?.c2paSignature ?? null,
+    });
 
     const forgeryResult = asset?.forgeryResults?.[0];
     const rawOutput = (forgeryResult?.rawOutputJson as any) || null;
@@ -506,6 +466,19 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
           asset?.sourceMetadata?.integrityScore || integrityAnalysis.integrityScore,
         softwareFlag: integrityAnalysis.softwareFlag,
         isTampered: integrityAnalysis.isTampered,
+        gpsData: asset?.sourceMetadata?.gpsData ?? integrityAnalysis.gpsData,
+        c2paSignature:
+          asset?.sourceMetadata?.c2paSignature ?? integrityAnalysis.c2paSignature,
+        c2paPresent: Boolean(
+          asset?.sourceMetadata?.c2paSignature ?? integrityAnalysis.c2paPresent
+        ),
+        fingerprints: asset?.fingerprints?.[0]
+          ? {
+              sha256: asset.fingerprints[0].sha256,
+              dhash: asset.fingerprints[0].dhash,
+              phash: asset.fingerprints[0].phash,
+            }
+          : null,
         forgery: forgeryResult
           ? {
               modelName: forgeryResult.modelName,
@@ -995,57 +968,41 @@ router.post("/upload", (req: Request, res: Response, next) => {
 
     let sha256Checksum: string | null = null;
     let dhashHex: string | null = null;
-    let exifData: any = null;
+    let phashHex: string | null = null;
+    let exifData: Record<string, unknown> | null = null;
     let integrityAnalysis: any = null;
     let duplicateInfo: any = null;
+    let duplicateHitMediaId: string | null = null;
 
     try {
-      sha256Checksum = crypto.createHash("sha256").update(originalBuffer).digest("hex");
-      dhashHex = await computeDHash(originalBuffer);
+      const hashes = await computeFingerprints(originalBuffer);
+      sha256Checksum = hashes.sha256;
+      dhashHex = hashes.dhash;
+      phashHex = hashes.phash;
+
+      const source = await analyzeImageSource(originalBuffer);
+      exifData = source.exifData;
+      integrityAnalysis = source.integrity;
 
       try {
-        exifData = await exifr.parse(originalBuffer);
-      } catch {
-        exifData = null;
-      }
-
-      integrityAnalysis = analyzeSourceIntegrity(exifData);
-
-      try {
-        const existingFingerprint = await prisma.mediaFingerprint.findFirst({
-          where: {
-            OR: [
-              { sha256: sha256Checksum },
-              dhashHex ? { dhash: dhashHex } : {},
-            ].filter((cond) => Object.keys(cond).length > 0),
-          },
-          include: {
-            mediaRef: {
-              include: {
-                caseRef: true,
-                sourceMetadata: true,
-                forgeryResults: true,
-              },
-            },
-          },
-        });
-
-        const existingCase = existingFingerprint?.mediaRef?.caseRef;
+        const hit = await findDuplicateHit(hashes);
+        const existingCase = hit?.caseRef;
         const ownsExisting =
           !!userId && !!existingCase && existingCase.createdBy === userId;
 
-        if (existingFingerprint && ownsExisting && existingCase) {
-          const isExact = existingFingerprint.sha256 === sha256Checksum;
+        if (hit && ownsExisting && existingCase) {
           safeUnlink(preprocess.processedPath);
 
           return res.status(200).json({
             success: true,
             isDuplicate: true,
-            matchType: isExact ? "EXACT_SHA256" : "NEAR_DUPLICATE_DHASH",
-            similarityScore: isExact ? 1.0 : 0.94,
-            message: isExact
-              ? `Exact duplicate — opening your existing Case ${existingCase.id}`
-              : `Near-duplicate — opening your existing Case ${existingCase.id}`,
+            matchType: hit.matchType,
+            similarityScore: hit.similarityScore,
+            hammingDistance: hit.hammingDistance,
+            message:
+              hit.matchType === "EXACT_SHA256"
+                ? `Exact duplicate — opening your existing Case ${existingCase.id}`
+                : `Near-duplicate (Hamming ${hit.hammingDistance}) — opening your existing Case ${existingCase.id}`,
             accessMode,
             validation: {
               status: "VALIDATED",
@@ -1060,25 +1017,29 @@ router.post("/upload", (req: Request, res: Response, next) => {
               subject: existingCase.title,
               status: existingCase.status,
               date: existingCase.createdAt.toISOString().split("T")[0],
-              sha256: existingFingerprint.sha256,
-              mediaUrl: existingFingerprint.mediaRef?.storageUrl,
+              sha256: hit.sha256,
+              dhash: hit.dhash,
+              phash: hit.phash,
+              mediaUrl: hit.mediaRef?.storageUrl,
               createdBy: existingCase.createdBy,
-              exifData: existingFingerprint.mediaRef?.sourceMetadata?.exifJson ?? null,
+              exifData: hit.mediaRef?.sourceMetadata?.exifJson ?? null,
               deviceFingerprint:
-                existingFingerprint.mediaRef?.sourceMetadata?.deviceFingerprint ?? null,
-              integrityScore:
-                existingFingerprint.mediaRef?.sourceMetadata?.integrityScore ?? null,
+                hit.mediaRef?.sourceMetadata?.deviceFingerprint ?? null,
+              integrityScore: hit.mediaRef?.sourceMetadata?.integrityScore ?? null,
+              gpsData: hit.mediaRef?.sourceMetadata?.gpsData ?? null,
+              c2paSignature: hit.mediaRef?.sourceMetadata?.c2paSignature ?? null,
             },
           });
         }
 
-        if (existingFingerprint && !ownsExisting) {
+        if (hit && !ownsExisting) {
+          duplicateHitMediaId = hit.mediaId;
           duplicateInfo = {
             isDuplicate: true,
-            matchType:
-              existingFingerprint.sha256 === sha256Checksum
-                ? "EXACT_SHA256"
-                : "NEAR_DUPLICATE_DHASH",
+            matchType: hit.matchType,
+            similarityScore: hit.similarityScore,
+            hammingDistance: hit.hammingDistance,
+            matchedMediaId: hit.mediaId,
             note: "Image matches prior evidence in the system; your own case is still created.",
           };
         }
@@ -1086,7 +1047,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
         console.warn("Duplicate check lookup error:", dupErr);
       }
     } catch (procErr) {
-      console.warn("File processing error (SHA/dHash/EXIF):", procErr);
+      console.warn("File processing error (SHA/dHash/pHash/EXIF/C2PA):", procErr);
     }
 
     const newCaseItem: any = {
@@ -1100,8 +1061,12 @@ router.post("/upload", (req: Request, res: Response, next) => {
       mediaUrl: storageUrl,
       sha256: sha256Checksum || null,
       dhash: dhashHex,
+      phash: phashHex,
       exifData,
       integrityAnalysis,
+      gpsData: integrityAnalysis?.gpsData ?? null,
+      c2paSignature: integrityAnalysis?.c2paSignature ?? null,
+      c2paPresent: Boolean(integrityAnalysis?.c2paPresent),
       duplicateInfo,
       accessMode,
       validation: {
@@ -1133,7 +1098,8 @@ router.post("/upload", (req: Request, res: Response, next) => {
                     fingerprints: {
                       create: {
                         sha256: sha256Checksum,
-                        ...(dhashHex ? { dhash: dhashHex, phash: dhashHex } : {}),
+                        ...(dhashHex ? { dhash: dhashHex } : {}),
+                        ...(phashHex ? { phash: phashHex } : {}),
                       },
                     },
                   }
@@ -1144,6 +1110,8 @@ router.post("/upload", (req: Request, res: Response, next) => {
                   deviceFingerprint:
                     integrityAnalysis?.deviceFingerprint ?? "Unknown",
                   integrityScore: integrityAnalysis?.integrityScore ?? 0.95,
+                  c2paSignature: integrityAnalysis?.c2paSignature ?? null,
+                  gpsData: integrityAnalysis?.gpsData ?? undefined,
                 },
               },
             },
@@ -1191,6 +1159,26 @@ router.post("/upload", (req: Request, res: Response, next) => {
         return res.status(500).json({
           success: false,
           message: "Case created but media asset missing.",
+        });
+      }
+
+      // 6.4 — persist DuplicateMatch when this upload matches another media asset
+      if (duplicateHitMediaId && duplicateInfo?.isDuplicate) {
+        await recordDuplicateMatch({
+          mediaIdA: mediaAssetId,
+          mediaIdB: duplicateHitMediaId,
+          similarityScore: Number(duplicateInfo.similarityScore ?? 0.9),
+        });
+        await appendAuditLog({
+          caseId: createdCase.id,
+          userId,
+          action: "DUPLICATE_MATCH",
+          metadataJson: {
+            matchType: duplicateInfo.matchType,
+            similarityScore: duplicateInfo.similarityScore,
+            hammingDistance: duplicateInfo.hammingDistance,
+            matchedMediaId: duplicateHitMediaId,
+          },
         });
       }
 

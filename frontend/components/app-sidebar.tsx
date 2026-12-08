@@ -40,7 +40,7 @@ const iconMap = {
   analytics: BarChart3,
   settings: Settings,
   bell: Bell,
-  streams: Radio,
+  live: Radio,
 };
 
 export function AppSidebar() {

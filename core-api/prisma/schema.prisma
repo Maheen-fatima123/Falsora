@@ -335,12 +335,14 @@ model NotificationPreference {
 // -----------------------------------------------------------------------------
 
 model StreamSession {
-  id        String    @id @default(uuid())
-  caseId    String    @map("case_id")
-  hostId    String    @map("host_id")
-  status    String // ACTIVE, ENDED, ERROR
-  startedAt DateTime  @default(now()) @map("started_at")
-  endedAt   DateTime? @map("ended_at")
+  id          String    @id @default(uuid())
+  caseId      String    @map("case_id")
+  hostId      String    @map("host_id")
+  /// Opaque invite for guest camera join (6.13 / 6.14).
+  inviteToken String?   @unique @map("invite_token")
+  status      String // ACTIVE, ENDED, FLAGGED, ERROR
+  startedAt   DateTime  @default(now()) @map("started_at")
+  endedAt     DateTime? @map("ended_at")
 
   caseRef           Case                 @relation(fields: [caseId], references: [id])
   frames            StreamFrame[]
