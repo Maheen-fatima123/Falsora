@@ -18,6 +18,10 @@ import analyticsRoutes from './routes/analytics';
 import notificationsRoutes from './routes/notifications';
 import { requireAuth } from './middleware/auth';
 import { attachLiveWebSocket } from './ws/liveSession';
+import { reportVerifyRouter } from './routes/reports';
+import { moveLegacyReports } from './utils/reportStorage';
+import { startVerificationWorker } from './services/verificationPipeline';
+import { startSnapshotSchedule } from './services/analyticsSnapshots';
 
 // Middleware
 app.use(cors({
@@ -32,6 +36,7 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '3mb' }));
 app.use(cookieParser());
+moveLegacyReports(); // 6.10: reports must not be in the public folder
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 // Grad-CAM overlays (module 6.7) are written by the ai-engine process to
 // <repo root>/gradcam (falsora_ai.config.Config.paths.gradcam), not under
@@ -42,11 +47,12 @@ app.use('/gradcam', express.static(path.join(__dirname, '..', '..', 'gradcam')))
 import { prisma } from './db';
 
 // Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/cases', requireAuth, casesRoutes);
-app.use('/api/streams', streamsRoutes); // per-route auth (join invite is public)
-app.use('/api/analytics', requireAuth, analyticsRoutes);
-app.use('/api/notifications', requireAuth, notificationsRoutes);
+app.use('/api/auth', authRoutes);                             // public
+app.use('/api/cases', requireAuth, casesRoutes);              // protected
+app.use('/api/reports', requireAuth, reportVerifyRouter);     // protected
+app.use('/api/streams', streamsRoutes);                       // per-route auth (join invite is public)
+app.use('/api/analytics', requireAuth, analyticsRoutes);      // protected
+app.use('/api/notifications', requireAuth, notificationsRoutes); // protected
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', message: 'Falsora Core API is running!' });
 });
@@ -57,6 +63,8 @@ attachLiveWebSocket(server);
 server.listen(port, () => {
   console.log(`🚀 Core API Server running at http://localhost:${port}`);
   console.log(`📡 Live WebSocket at ws://localhost:${port}/ws/live`);
+  startVerificationWorker(); // 6.9 resume unfinished analyses
+  startSnapshotSchedule(); // 6.11 analytics history
 });
 
 // Keep prisma import used (side-effect init via db.ts)

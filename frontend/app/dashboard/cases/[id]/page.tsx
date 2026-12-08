@@ -96,6 +96,7 @@ export default function CaseDetailPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentFrame, setCurrentFrame] = useState(142);
   const [isReportOpen, setIsReportOpen] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [analyzingProgress, setAnalyzingProgress] = useState(8);
   const [role, setRole] = useState<string>("Administrator");
   const [reviewers, setReviewers] = useState<any[]>([]);
@@ -202,7 +203,7 @@ export default function CaseDetailPage() {
       cancelled = true;
       stopPoll();
     };
-  }, [caseId]);
+  }, [caseId, reloadKey]);
 
   useEffect(() => {
     if (role !== "Administrator") return;
@@ -277,6 +278,26 @@ export default function CaseDetailPage() {
     }
   };
 
+  const rerunAnalysis = async () => {
+    setActionBusy(true);
+    try {
+      const res = await fetchApi(`http://localhost:4000/api/cases/${caseId}/reanalyze`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "The analysis could not be started");
+        return;
+      }
+      toast.success("Analysis started again");
+      setReloadKey((k) => k + 1);
+    } catch (e: any) {
+      toast.error(e.message || "The analysis could not be started");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const assignReviewer = async () => {
     if (!assignId) {
       toast.error("Pick a reviewer first");
@@ -311,11 +332,7 @@ export default function CaseDetailPage() {
   const displayStatus = analysisPending
     ? "Analyzing"
     : caseDetails?.status || "Analyzing";
-  const displayHash =
-    caseDetails?.sha256 ||
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-  const displayDate =
-    caseDetails?.date || new Date().toISOString().split("T")[0];
+  const displayHash: string | null = caseDetails?.sha256 || null;
 
   if (loadError && !caseDetails) {
     return (
@@ -342,21 +359,9 @@ export default function CaseDetailPage() {
           id: caseDetails?.id || caseId,
           subject: displayTitle,
           status: displayStatus,
-          confidence: caseDetails?.confidence || (displayStatus === "Flagged" ? "98.4%" : displayStatus === "Verified" ? "99.1%" : "..."),
-          date: displayDate,
-          fileName: caseDetails?.mediaUrl ? caseDetails.mediaUrl.split("/").pop() : "evidence.jpg",
-          hash: displayHash,
-          sha256: caseDetails?.sha256 || displayHash,
-          format: caseDetails?.format,
-          resolution: caseDetails?.resolution,
-          deviceFingerprint: caseDetails?.deviceFingerprint,
-          isTampered: caseDetails?.isTampered,
-          softwareFlag: caseDetails?.softwareFlag,
-          trustScore: caseDetails?.trustScore,
-          riskLevel: caseDetails?.riskLevel,
-          accessMode: caseDetails?.accessMode,
-          latestVerdict: caseDetails?.latestVerdict,
-          forgery: caseDetails?.forgery,
+          trustScore: caseDetails?.trustScore ?? null,
+          riskLevel: caseDetails?.riskLevel ?? null,
+          verdict: caseDetails?.latestVerdict?.finalVerdict ?? null,
         }}
       />
 
@@ -1049,26 +1054,14 @@ export default function CaseDetailPage() {
                       </span>
                     </div>
                   )}
-                  {Array.isArray(
-                    (caseDetails?.decision?.ruleTrace as any)?.rules_fired
-                  ) && (
+                  {caseDetails?.decision?.reasons?.length > 0 && (
                     <div className="space-y-1">
-                      <span className="text-muted-foreground">Rules fired</span>
-                      <div className="flex flex-wrap gap-1">
-                        {(
-                          (caseDetails?.decision?.ruleTrace as any)
-                            .rules_fired as string[]
-                        )
-                          .slice(0, 8)
-                          .map((r) => (
-                            <span
-                              key={r}
-                              className="px-1.5 py-0.5 rounded border border-border/60 font-mono text-[9px]"
-                            >
-                              {r}
-                            </span>
-                          ))}
-                      </div>
+                      <span className="text-muted-foreground">Why this decision</span>
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {(caseDetails.decision.reasons as string[]).map((reason) => (
+                          <li key={reason}>{reason}</li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                   {(caseDetails?.decision?.ruleTrace as any)?.breakdown ||
@@ -1180,11 +1173,31 @@ export default function CaseDetailPage() {
                       );
                     })}
                   </div>
+                  {caseDetails?.verificationJob?.attempts > 1 && (
+                    <p className="text-[10px] text-muted-foreground">
+                      Attempt {Math.min(caseDetails.verificationJob.attempts, caseDetails.verificationJob.maxAttempts)} of{" "}
+                      {caseDetails.verificationJob.maxAttempts}
+                    </p>
+                  )}
                   {caseDetails?.verificationJob?.errorLog && (
                     <p className="text-[10px] text-red-500/90 font-mono break-words">
                       {caseDetails.verificationJob.errorLog}
                     </p>
                   )}
+                  {!analysisPending &&
+                    caseDetails?.status === "Flagged" &&
+                    !!caseDetails?.mediaUrl &&
+                    (role === "Administrator" ||
+                      (role === "Reviewer" && caseDetails.assignedTo)) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={actionBusy}
+                        onClick={() => void rerunAnalysis()}
+                      >
+                        Run analysis again
+                      </Button>
+                    )}
                 </>
               )}
             </CardContent>
@@ -1280,13 +1293,13 @@ export default function CaseDetailPage() {
               </div>
               <div className="flex justify-between py-1.5 border-b border-border/40">
                 <span className="text-muted-foreground">SHA-256 Hash:</span>
-                <span className="font-mono text-[10px] text-primary truncate max-w-[170px]" title={displayHash}>
-                  {displayHash.slice(0, 16)}...
+                <span className="font-mono text-[10px] text-primary truncate max-w-[170px]" title={displayHash ?? undefined}>
+                  {displayHash ? `${displayHash.slice(0, 16)}...` : "Not available"}
                 </span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-border/40">
                 <span className="text-muted-foreground">Resolution:</span>
-                <span className="font-medium">{caseDetails?.resolution || "1920 x 1080 (1080p)"}</span>
+                <span className="font-medium">{caseDetails?.resolution || "Not available"}</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-border/40">
                 <span className="text-muted-foreground">Software Toolkit:</span>
@@ -1294,11 +1307,11 @@ export default function CaseDetailPage() {
               </div>
               <div className="flex justify-between py-1.5 border-b border-border/40">
                 <span className="text-muted-foreground">Camera Model:</span>
-                <span className="font-medium">{caseDetails?.deviceFingerprint || "Standard Digital Camera"}</span>
+                <span className="font-medium">{caseDetails?.deviceFingerprint || "Not available"}</span>
               </div>
               <div className="flex justify-between py-1.5">
                 <span className="text-muted-foreground">Container / Format:</span>
-                <span className="font-medium">{caseDetails?.format || "image/png"}</span>
+                <span className="font-medium">{caseDetails?.format || "Not available"}</span>
               </div>
             </CardContent>
           </Card>

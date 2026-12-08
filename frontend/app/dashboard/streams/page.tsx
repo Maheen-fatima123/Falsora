@@ -146,6 +146,16 @@ export default function StreamsPage() {
                     <p className="text-[11px] text-muted-foreground font-mono mt-0.5 truncate">
                       Started: {new Date(stream.startedAt).toLocaleString()}
                     </p>
+                    <Link
+                      href={
+                        stream.status === "ACTIVE"
+                          ? `/dashboard/streams/${stream.id}`
+                          : `/dashboard/streams/${stream.id}/quality`
+                      }
+                      className="mt-2 inline-block text-xs font-medium text-primary hover:underline"
+                    >
+                      {stream.status === "ACTIVE" ? "Open live monitor" : "View quality report"}
+                    </Link>
                   </div>
                   {canStart && (
                     <Button

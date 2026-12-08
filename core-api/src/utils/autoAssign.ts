@@ -1,5 +1,6 @@
 import { prisma } from "../db";
 import { appendAuditLog } from "./audit";
+import { notifyUsers } from "./notify";
 
 /**
  * Auto-assign the least-loaded active Reviewer to a Flagged case (6.3 / 6.9).
@@ -65,31 +66,12 @@ export async function autoAssignReviewer(opts: {
       },
     });
 
-    try {
-      await prisma.notification.create({
-        data: {
-          userId: pick.id,
-          type: "CASE_ASSIGNED",
-          message: `Case "${existing.title}" was auto-assigned to your review queue (Flagged).`,
-        },
-      });
-    } catch (nErr) {
-      console.warn("autoAssign notification failed:", nErr);
-    }
-
-    if (existing.createdBy && existing.createdBy !== pick.id) {
-      try {
-        await prisma.notification.create({
-          data: {
-            userId: existing.createdBy,
-            type: "CASE_FLAGGED",
-            message: `Your case "${existing.title}" was flagged and queued for reviewer ${pick.name}.`,
-          },
-        });
-      } catch {
-        /* ignore */
-      }
-    }
+    // The uploader's CASE_FLAGGED alert is sent by whoever flagged the case.
+    await notifyUsers([pick.id], {
+      event: "CASE_ASSIGNED",
+      caseId: opts.caseId,
+      caseTitle: existing.title,
+    });
 
     return pick.id;
   } catch (err) {

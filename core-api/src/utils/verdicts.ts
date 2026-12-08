@@ -44,26 +44,26 @@ export async function writeCaseVerdict(opts: {
   }
 }
 
+/** The decision engine's verdict (6.8). A flagged case is never GENUINE. */
 export function verdictFromRisk(
   riskLevel: string | null | undefined,
   status: string
-): { finalVerdict: FinalVerdict; confidence: number } {
-  if (
-    status === "Verified" ||
-    riskLevel === "Authentic" ||
-    riskLevel === "Low"
-  ) {
-    return { finalVerdict: "GENUINE", confidence: 0.9 };
+): FinalVerdict {
+  if (riskLevel === "High" || riskLevel === "High-Risk") return "MANIPULATED";
+  if (status === "Verified" && (riskLevel === "Low" || riskLevel === "Authentic")) {
+    return "GENUINE";
   }
-  if (riskLevel === "Uncertain" || riskLevel === "Medium") {
-    return { finalVerdict: "INCONCLUSIVE", confidence: 0.55 };
-  }
-  if (
-    status === "Flagged" ||
-    riskLevel === "High-Risk" ||
-    riskLevel === "High"
-  ) {
-    return { finalVerdict: "MANIPULATED", confidence: 0.85 };
-  }
-  return { finalVerdict: "INCONCLUSIVE", confidence: 0.5 };
+  return "INCONCLUSIVE";
+}
+
+/** Confidence in the verdict itself: low trust is high confidence in MANIPULATED. */
+export function verdictConfidence(verdict: FinalVerdict, trustScore: number): number {
+  if (verdict === "GENUINE") return trustScore;
+  if (verdict === "MANIPULATED") return 1 - trustScore;
+  return 0.5;
+}
+
+/** A reviewer's decision stands on its own, whatever the AI said. */
+export function verdictFromReview(status: "Verified" | "Flagged"): FinalVerdict {
+  return status === "Verified" ? "GENUINE" : "MANIPULATED";
 }

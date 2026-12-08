@@ -7,8 +7,15 @@ import {
   type AuthenticatedRequest,
 } from "../middleware/auth";
 import { notifySessionEnded } from "../ws/liveSession";
+import { notifyLiveAlert } from "../utils/notify";
+import { dropMonitor } from "../services/streamQuality";
+import { autoAssignReviewer } from "../utils/autoAssign";
+import streamQualityRouter from "./streamQuality";
 
 const router = Router();
+
+// Stream quality monitoring (6.15)
+router.use("/:id/quality", requireAuth, streamQualityRouter);
 
 function frontendOrigin(): string {
   return process.env.FRONTEND_URL || "http://localhost:3000";
@@ -250,44 +257,47 @@ router.post(
         return res.status(403).json({ success: false, message: "Only host or admin can end session" });
       }
 
-      // Prefer last rolling score for case status when available
+      // Rolling score gives a risk signal, but ending a live session always
+      // goes to review — it is never auto-Verified (6.9/6.12 policy).
       const lastRoll = await prisma.rollingScore.findFirst({
         where: { sessionId: id },
         orderBy: { windowEnd: "desc" },
       });
 
-      let caseStatus = "Verified";
-      let riskLevel: string | null = "Low";
+      let riskLevel = "Medium";
       let trustScore: number | null = null;
       if (lastRoll) {
         trustScore = lastRoll.avgScore;
-        if (lastRoll.flagged || lastRoll.avgScore < 0.35) {
-          caseStatus = "Flagged";
-          riskLevel = "High";
-        } else if (lastRoll.avgScore < 0.6) {
-          caseStatus = "Flagged";
-          riskLevel = "Medium";
-        }
+        riskLevel =
+          lastRoll.flagged || lastRoll.avgScore < 0.35
+            ? "High"
+            : lastRoll.avgScore < 0.6
+              ? "Medium"
+              : "Low";
       }
 
       const session = await prisma.streamSession.update({
         where: { id },
         data: {
-          status: caseStatus === "Flagged" ? "FLAGGED" : "ENDED",
+          status: "FLAGGED",
           endedAt: new Date(),
         },
         include: { caseRef: true },
       });
 
-      await prisma.case.update({
-        where: { id: session.caseId },
-        data: {
-          status: caseStatus,
-          riskLevel,
-          trustScore,
-          closedAt: new Date(),
-        },
+      dropMonitor(id);
+
+      // A person's decision made while the session ran is kept.
+      const moved = await prisma.case.updateMany({
+        where: { id: session.caseId, status: "Analyzing" },
+        data: { status: "Flagged", riskLevel, trustScore, closedAt: new Date() },
       });
+      if (moved.count > 0) {
+        await autoAssignReviewer({
+          caseId: session.caseId,
+          triggeredByUserId: req.user?.userId ?? null,
+        });
+      }
 
       await notifySessionEnded(id);
 
@@ -298,6 +308,53 @@ router.post(
     }
   }
 );
+
+/**
+ * POST /api/streams/:id/alerts
+ * Raise a live-session alert (6.12). Host or administrator only.
+ * Body: { event: "LIVE_HIGH_RISK" | "STREAM_QUALITY_POOR", detail?: string }
+ */
+router.post("/:id/alerts", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { event, detail } = req.body ?? {};
+    if (event !== "LIVE_HIGH_RISK" && event !== "STREAM_QUALITY_POOR") {
+      return res.status(400).json({
+        success: false,
+        message: "event must be LIVE_HIGH_RISK or STREAM_QUALITY_POOR.",
+      });
+    }
+
+    const session = await prisma.streamSession.findUnique({
+      where: { id: req.params.id as string },
+      include: { caseRef: true },
+    });
+    if (!session) {
+      return res.status(404).json({ success: false, message: "Session not found." });
+    }
+
+    // StreamSession.hostId is still a placeholder; the case reporter is the host.
+    const hostUserId = session.caseRef.reporterId;
+    if (req.user?.role !== "Administrator" && req.user?.userId !== hostUserId) {
+      return res.status(403).json({ success: false, message: "Not your session." });
+    }
+    if (session.status !== "ACTIVE") {
+      return res.status(409).json({ success: false, message: "Session is not active." });
+    }
+
+    await notifyLiveAlert({
+      event,
+      caseId: session.caseId,
+      caseTitle: session.caseRef.title,
+      hostUserId,
+      reviewerId: session.caseRef.assignedTo,
+      ...(typeof detail === "string" && detail ? { detail: detail.slice(0, 120) } : {}),
+    });
+    return res.status(202).json({ success: true, message: "Alert queued." });
+  } catch (error) {
+    console.error("Error raising stream alert:", error);
+    return res.status(500).json({ success: false, message: "Failed to raise alert." });
+  }
+});
 
 /**
  * DELETE /api/streams/:id
@@ -322,10 +379,14 @@ router.delete(
       // Kick WS clients first so guest/host UIs stop the camera immediately.
       await notifySessionEnded(id);
 
-      await prisma.rollingScore.deleteMany({ where: { sessionId: id } });
-      await prisma.streamFrame.deleteMany({ where: { sessionId: id } });
-      await prisma.streamQualityLog.deleteMany({ where: { sessionId: id } });
-      await prisma.streamSession.delete({ where: { id } });
+      // Child rows have RESTRICT foreign keys, so they go first
+      await prisma.$transaction([
+        prisma.streamQualityLog.deleteMany({ where: { sessionId: id } }),
+        prisma.rollingScore.deleteMany({ where: { sessionId: id } }),
+        prisma.streamFrame.deleteMany({ where: { sessionId: id } }),
+        prisma.streamSession.delete({ where: { id } }),
+      ]);
+      dropMonitor(id);
       await prisma.case.delete({ where: { id: session.caseId } }).catch(() => {});
 
       return res.json({ success: true, message: "Session removed." });
