@@ -5,6 +5,7 @@ import { prisma } from "../db";
 import { logAuthActivity } from "../utils/authActivity";
 import { loadPermissionsForRole, requireAuth, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { permissionsForRole } from "../rbac/permissions";
+import { checkEmail, normalizeEmail } from "../utils/emailValidation";
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || "super-secret-key-change-in-prod";
@@ -46,6 +47,30 @@ function issueTokens(
   return token;
 }
 
+/** Case-insensitive lookup, so Ali@Gmail.com and ali@gmail.com are the same account. */
+function findUserByEmail(email: string) {
+  return prisma.user.findFirst({
+    where: { email: { equals: email, mode: "insensitive" } },
+    include: { role: true },
+  });
+}
+
+/** True when this request carries a valid administrator session. */
+function isAdminCaller(req: Request): boolean {
+  const token = req.cookies?.auth_token || req.headers.authorization?.replace("Bearer ", "");
+  if (!token) return false;
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET) as { role?: string; permissions?: string[] };
+    const perms = decoded.permissions?.length ? decoded.permissions : permissionsForRole(decoded.role || "");
+    return decoded.role === "Administrator" || perms.includes("users:manage");
+  } catch {
+    return false;
+  }
+}
+
+const ALREADY_REGISTERED =
+  "This email is already registered. Please log in instead, or use Forgot password.";
+
 function generateTempPassword(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
   let pw = "Fls-";
@@ -60,7 +85,8 @@ function generateTempPassword(): string {
  */
 router.post("/login", async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const email = normalizeEmail(req.body?.email);
+    const password = req.body?.password;
 
     if (!email || !password) {
       return res.status(400).json({ success: false, error: "Email and password are required" });
@@ -69,10 +95,7 @@ router.post("/login", async (req: Request, res: Response) => {
     let user: any = null;
 
     try {
-      user = await prisma.user.findUnique({
-        where: { email },
-        include: { role: true },
-      });
+      user = await findUserByEmail(email);
     } catch (dbErr) {
       console.warn("Neon DB lookup error in auth, attempting memory check:", dbErr);
     }
@@ -255,12 +278,12 @@ router.post("/refresh", async (req: Request, res: Response) => {
  */
 router.post("/forgot-password", async (req: Request, res: Response) => {
   try {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const email = normalizeEmail(req.body?.email);
     if (!email) {
       return res.status(400).json({ success: false, error: "Email is required" });
     }
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await findUserByEmail(email);
     if (!user) {
       await logAuthActivity({
         action: "FORGOT_PASSWORD",
@@ -305,97 +328,89 @@ router.post("/forgot-password", async (req: Request, res: Response) => {
 
 /**
  * POST /api/auth/register
+ *
+ * Checks the email is well-formed and its domain can receive mail, refuses
+ * an address that is already registered (any upper/lower case), then creates
+ * the account. Public callers always get the User role; only an administrator
+ * can create Reviewer or Administrator accounts.
  */
 router.post("/register", async (req: Request, res: Response) => {
   try {
-    const { name, email, password } = req.body;
-    let roleName = (req.body.roleName as string) || "User";
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const password = req.body?.password;
+    const requestedRole = typeof req.body?.roleName === "string" ? req.body.roleName : "User";
 
-    if (!name || !email || !password) {
+    if (!name || !req.body?.email || !password) {
       return res.status(400).json({ success: false, error: "Name, email, and password are required" });
     }
+    if (name.length > 100) {
+      return res.status(400).json({ success: false, error: "Name is too long" });
+    }
+    if (typeof password !== "string" || password.length < 6 || password.length > 128) {
+      return res.status(400).json({ success: false, error: "Password must be 6 to 128 characters" });
+    }
 
-    if (typeof password !== "string" || password.length < 6) {
-      return res.status(400).json({
+    const byAdmin = isAdminCaller(req);
+    const privileged = requestedRole === "Reviewer" || requestedRole === "Administrator";
+    if (privileged && !byAdmin) {
+      return res.status(403).json({
         success: false,
-        error: "Password must be at least 6 characters",
+        error: "Only an administrator can create Reviewer or Administrator accounts",
       });
     }
+    const roleName = byAdmin && privileged ? requestedRole : "User";
 
-    const privileged = roleName === "Reviewer" || roleName === "Administrator";
-    if (privileged) {
-      const token =
-        req.cookies?.auth_token ||
-        req.headers.authorization?.replace("Bearer ", "");
-      if (!token) {
-        return res.status(401).json({
-          success: false,
-          error: "Only an administrator can create Reviewer or Administrator accounts",
-        });
-      }
-      try {
-        const decoded = jwt.verify(token, JWT_SECRET) as { role?: string; permissions?: string[] };
-        const perms =
-          decoded.permissions?.length
-            ? decoded.permissions
-            : permissionsForRole(decoded.role || "");
-        if (decoded.role !== "Administrator" && !perms.includes("users:manage")) {
-          return res.status(403).json({
-            success: false,
-            error: "Only an administrator can create Reviewer or Administrator accounts",
-          });
-        }
-      } catch {
-        return res.status(401).json({ success: false, error: "Invalid or expired session" });
-      }
-    } else {
-      roleName = "User";
+    // Already registered? Tell them to log in, before any other email checks.
+    if (await findUserByEmail(normalizeEmail(req.body.email))) {
+      return res.status(409).json({ success: false, error: ALREADY_REGISTERED, code: "EMAIL_TAKEN" });
     }
 
-    const existingUser = await prisma.user.findUnique({ where: { email } });
-    if (existingUser) {
-      return res.status(400).json({ success: false, error: "User with this email already exists" });
+    const check = await checkEmail(req.body.email);
+    if (!check.ok) {
+      return res.status(check.reason === "dns_unavailable" ? 503 : 400).json({
+        success: false,
+        error: check.message,
+        code: `EMAIL_${check.reason.toUpperCase()}`,
+      });
     }
+    const email = check.email;
+
+    if (await findUserByEmail(email)) {
+      return res.status(409).json({ success: false, error: ALREADY_REGISTERED, code: "EMAIL_TAKEN" });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
 
     let role = await prisma.role.findUnique({ where: { name: roleName } });
-    if (!role) {
-      role = await prisma.role.create({ data: { name: roleName } });
+    if (!role) role = await prisma.role.create({ data: { name: roleName } });
+
+    let newUser;
+    try {
+      newUser = await prisma.user.create({
+        data: { name, email, passwordHash, roleId: role.id, isActive: true },
+        include: { role: true },
+      });
+    } catch (err) {
+      // Two sign-ups for the same address at the same moment.
+      if ((err as { code?: string }).code === "P2002") {
+        return res.status(409).json({ success: false, error: ALREADY_REGISTERED, code: "EMAIL_TAKEN" });
+      }
+      throw err;
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const newUser = await prisma.user.create({
-      data: {
-        name,
-        email,
-        passwordHash: hashedPassword,
-        roleId: role.id,
-        isActive: true,
-      },
-      include: { role: true },
-    });
-
+    const mode = roleName === "User" ? "public" : "organizational";
     await logAuthActivity({
       action: "REGISTER",
       email,
       userId: newUser.id,
       req,
-      metadata: {
-        role: roleName,
-        mode: roleName === "User" ? "public" : "organizational",
-      },
+      metadata: { role: roleName, mode, ...(byAdmin ? { createdByAdmin: true } : {}) },
     });
 
     return res.status(201).json({
       success: true,
       message: `${roleName} account created successfully`,
-      user: {
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        role: newUser.role?.name,
-        mode: roleName === "User" ? "public" : "organizational",
-      },
+      user: { id: newUser.id, name: newUser.name, email: newUser.email, role: newUser.role?.name, mode },
     });
   } catch (error) {
     console.error("Registration error:", error);
