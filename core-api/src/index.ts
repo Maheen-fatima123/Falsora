@@ -16,7 +16,7 @@ import casesRoutes from './routes/cases';
 import streamsRoutes from './routes/streams';
 import analyticsRoutes from './routes/analytics';
 import notificationsRoutes from './routes/notifications';
-import { requireAuth } from './middleware/auth';
+import { requireAuth, verifyCsrf } from './middleware/auth';
 import { attachLiveWebSocket } from './ws/liveSession';
 import { reportVerifyRouter } from './routes/reports';
 import { moveLegacyReports } from './utils/reportStorage';
@@ -36,6 +36,7 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '3mb' }));
 app.use(cookieParser());
+app.use(verifyCsrf);
 moveLegacyReports(); // 6.10: reports must not be in the public folder
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 // Grad-CAM overlays (module 6.7) are written by the ai-engine process to

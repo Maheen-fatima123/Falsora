@@ -5,7 +5,7 @@ export type FalsoraRole = "Administrator" | "Reviewer" | "User";
 export type NavItem = {
   title: string;
   url: string;
-  icon: "home" | "folder" | "users" | "alerts" | "analytics" | "settings" | "bell" | "live";
+  icon: "home" | "folder" | "users" | "alerts" | "analytics" | "settings" | "bell" | "streams";
 };
 
 export function roleHome(role: string | undefined | null): string {
@@ -27,14 +27,14 @@ export function navForRole(role: string | undefined | null): NavItem[] {
       return [
         { title: "My Queue", url: "/dashboard/reviewer", icon: "home" },
         { title: "My Cases", url: "/dashboard/cases", icon: "folder" },
-        { title: "Live Monitor", url: "/dashboard/streams", icon: "live" },
+        { title: "Live Monitor", url: "/dashboard/streams", icon: "streams" },
         { title: "Alerts", url: "/dashboard/alerts", icon: "alerts" },
         { title: "Analytics", url: "/dashboard/analytics", icon: "analytics" },
       ];
     case "User":
       return [
         { title: "Check Image", url: "/dashboard/user", icon: "home" },
-        { title: "Live Check", url: "/dashboard/streams", icon: "live" },
+        { title: "Live Check", url: "/dashboard/streams", icon: "streams" },
         { title: "My Submissions", url: "/dashboard/cases", icon: "folder" },
         { title: "My Notifications", url: "/dashboard/alerts", icon: "bell" },
       ];
@@ -43,7 +43,7 @@ export function navForRole(role: string | undefined | null): NavItem[] {
       return [
         { title: "Overview", url: "/dashboard/admin", icon: "home" },
         { title: "All Cases", url: "/dashboard/cases", icon: "folder" },
-        { title: "Live Streams", url: "/dashboard/streams", icon: "live" },
+        { title: "Live Streams", url: "/dashboard/streams", icon: "streams" },
         { title: "Users", url: "/dashboard/settings", icon: "users" },
         { title: "Analytics", url: "/dashboard/analytics", icon: "analytics" },
         { title: "Alerts", url: "/dashboard/alerts", icon: "alerts" },

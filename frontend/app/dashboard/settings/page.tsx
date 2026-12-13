@@ -31,8 +31,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { KeyRound } from "lucide-react";
 
+const DEFAULT_THRESHOLD = 85;
+const THRESHOLD_STORAGE_KEY = "falsora_autoflag_threshold";
+
 export default function SettingsPage() {
-  const [threshold, setThreshold] = React.useState([85]);
+  const [threshold, setThreshold] = React.useState([DEFAULT_THRESHOLD]);
+  const [isPurging, setIsPurging] = React.useState(false);
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = React.useState(false);
   const [newAccountName, setNewAccountName] = React.useState("");
   const [newAccountEmail, setNewAccountEmail] = React.useState("");
   const [newAccountPassword, setNewAccountPassword] = React.useState("");
@@ -97,6 +102,10 @@ export default function SettingsPage() {
   React.useEffect(() => {
     fetchAccounts();
     fetchActivity();
+    const stored = Number(localStorage.getItem(THRESHOLD_STORAGE_KEY));
+    if (Number.isFinite(stored) && stored >= 50 && stored <= 99) {
+      setThreshold([stored]);
+    }
   }, [fetchAccounts, fetchActivity]);
 
   // Re-fetch when tab becomes visible (e.g. after logging in as another role in another tab)
@@ -156,6 +165,39 @@ export default function SettingsPage() {
       toast.error(err.message || "Failed to delete account");
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  const handleResetThresholdDefaults = () => {
+    setThreshold([DEFAULT_THRESHOLD]);
+    localStorage.removeItem(THRESHOLD_STORAGE_KEY);
+    toast.success(`Reset to default (${DEFAULT_THRESHOLD}%)`);
+  };
+
+  const handleApplyThresholds = () => {
+    const value = Array.isArray(threshold) ? threshold[0] : threshold;
+    localStorage.setItem(THRESHOLD_STORAGE_KEY, String(value));
+    toast.success(`Auto-flag threshold set to ${value}%`);
+  };
+
+  const handlePurgeCache = async () => {
+    setIsPurging(true);
+    try {
+      const res = await fetchApi("http://localhost:4000/api/cases/admin/purge-cache", {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success(data.message || "Cache purged.");
+        setPurgeConfirmOpen(false);
+      } else {
+        toast.error(data.message || "Failed to purge cache");
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Failed to purge cache");
+    } finally {
+      setIsPurging(false);
     }
   };
 
@@ -417,8 +459,12 @@ export default function SettingsPage() {
             </div>
           </CardContent>
           <CardFooter className="justify-end border-t border-border/50 pt-4">
-            <Button variant="secondary">Reset Defaults</Button>
-            <Button className="ml-2">Apply Thresholds</Button>
+            <Button variant="secondary" className="cursor-pointer" onClick={handleResetThresholdDefaults}>
+              Reset Defaults
+            </Button>
+            <Button className="ml-2 cursor-pointer" onClick={handleApplyThresholds}>
+              Apply Thresholds
+            </Button>
           </CardFooter>
         </Card>
 
@@ -432,7 +478,9 @@ export default function SettingsPage() {
                 <p className="font-medium text-sm">Purge Cache</p>
                 <p className="text-xs text-muted-foreground">Clears all temporary forensic analysis files.</p>
               </div>
-              <Button variant="destructive">Purge Cache</Button>
+              <Button variant="destructive" className="cursor-pointer" onClick={() => setPurgeConfirmOpen(true)}>
+                Purge Cache
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -559,6 +607,29 @@ export default function SettingsPage() {
               disabled={!!actionLoadingId}
             >
               {actionLoadingId ? "Deleting..." : "Delete Account"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Purge Cache Confirmation */}
+      <AlertDialog open={purgeConfirmOpen} onOpenChange={setPurgeConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogMedia className="bg-destructive/10 text-destructive">
+              <Trash2 className="w-6 h-6" />
+            </AlertDialogMedia>
+            <AlertDialogTitle>Purge temporary cache files?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes leftover temporary preprocessing files on the server.
+              It does not touch your original uploads, evidence images, or generated reports.
+              This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPurgeConfirmOpen(false)}>Cancel</AlertDialogCancel>
+            <Button variant="destructive" onClick={handlePurgeCache} disabled={isPurging}>
+              {isPurging ? "Purging..." : "Purge Cache"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
 import { prisma } from "../db";
 import {
   permissionsForRole,
@@ -7,6 +8,52 @@ import {
 } from "../rbac/permissions";
 
 const JWT_SECRET = process.env.JWT_SECRET || "super-secret-key-change-in-prod";
+
+/**
+ * Issues a readable (non-HttpOnly) CSRF cookie alongside the session.
+ * Paired with the global double-submit check in index.ts: mutating
+ * requests must echo this value back in an `x-csrf-token` header.
+ */
+export function issueCsrfCookie(res: Response): string {
+  const token = crypto.randomBytes(24).toString("hex");
+  res.cookie("csrf_token", token, {
+    httpOnly: false,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: 8 * 60 * 60 * 1000,
+  });
+  return token;
+}
+
+// Mutating requests to these auth paths happen before a session exists (or
+// only touch the HttpOnly refresh cookie that JS can never read), so there
+// is no CSRF-protectable session state to double-submit against.
+const CSRF_EXEMPT_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/refresh",
+  "/api/auth/forgot-password",
+  "/api/auth/logout",
+]);
+
+/**
+ * Global double-submit CSRF check. Runs before route handlers for every
+ * state-changing request; requires the `x-csrf-token` header to match the
+ * `csrf_token` cookie minted at login/refresh.
+ */
+export function verifyCsrf(req: Request, res: Response, next: NextFunction) {
+  const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
+  if (!mutating || CSRF_EXEMPT_PATHS.has(req.path)) {
+    return next();
+  }
+
+  const cookieToken = (req as any).cookies?.csrf_token;
+  const headerToken = req.headers["x-csrf-token"];
+  if (!cookieToken || !headerToken || cookieToken !== headerToken) {
+    return res.status(403).json({ success: false, error: "Invalid or missing CSRF token" });
+  }
+  return next();
+}
 
 export interface AuthenticatedRequest extends Request {
   user?: {

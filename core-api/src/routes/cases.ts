@@ -606,11 +606,22 @@ router.patch("/:id", async (req: AuthenticatedRequest, res: Response) => {
       }
     }
 
+    // A reviewer deciding an unassigned case (picked up from the open queue)
+    // must keep access to it afterwards — self-assign on decision so the case
+    // stays visible/attributed to them instead of falling out of both the
+    // "assigned to me" and "unassigned Flagged" access rules at once.
+    const selfAssignOnDecision =
+      !assignedTo &&
+      !currentCase.assignedTo &&
+      role === "Reviewer" &&
+      (status === "Verified" || status === "Flagged");
+
     const updatedCase = await prisma.case.update({
       where: { id: caseId },
       data: {
         ...(status ? { status } : {}),
         ...(assignedTo ? { assignedTo } : {}),
+        ...(selfAssignOnDecision ? { assignedTo: userId } : {}),
         ...(status === "Archived"
           ? { closedAt: new Date() }
           : status
@@ -882,6 +893,50 @@ router.post(
     } catch (error) {
       console.error("Error in POST /api/cases/:id/assign:", error);
       return res.status(500).json({ success: false, message: "Failed to assign case." });
+    }
+  }
+);
+
+/**
+ * POST /api/cases/admin/purge-cache
+ * Deletes orphaned "processed-*" temp files left over from upload
+ * preprocessing (Administrator only). Never touches original "media-*"
+ * uploads, evidence visuals, or report PDFs — only transient resized
+ * copies that are supposed to be cleaned up right after analysis.
+ */
+router.post(
+  "/admin/purge-cache",
+  requireRole("Administrator"),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const entries = fs.readdirSync(uploadDir, { withFileTypes: true });
+      let deletedCount = 0;
+      let bytesFreed = 0;
+
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.startsWith("processed-")) continue;
+        const filePath = path.join(uploadDir, entry.name);
+        try {
+          const stat = fs.statSync(filePath);
+          fs.unlinkSync(filePath);
+          deletedCount += 1;
+          bytesFreed += stat.size;
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+
+      return res.json({
+        success: true,
+        message:
+          deletedCount > 0
+            ? `Purged ${deletedCount} temporary file(s), freed ${(bytesFreed / (1024 * 1024)).toFixed(2)} MB.`
+            : "No temporary cache files to purge.",
+        data: { deletedCount, bytesFreed },
+      });
+    } catch (error) {
+      console.error("Error in POST /api/cases/admin/purge-cache:", error);
+      return res.status(500).json({ success: false, message: "Failed to purge cache." });
     }
   }
 );

@@ -10,6 +10,17 @@ import { Activity, Plus, Trash2, Eye, Radio } from "lucide-react";
 import { AddStreamModal } from "@/components/add-stream-modal";
 import { fetchApi } from "@/lib/api";
 import { hasPermission, readStoredUser } from "@/lib/rbac";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogMedia,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 type StreamRow = {
   id: string;
@@ -26,6 +37,8 @@ export default function StreamsPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [user, setUser] = useState(readStoredUser());
   const canStart = hasPermission(user, "streams:start");
+  const [deleteConfirmStream, setDeleteConfirmStream] = useState<StreamRow | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const load = useCallback(() => {
     fetchApi("http://localhost:4000/api/streams")
@@ -64,11 +77,17 @@ export default function StreamsPage() {
 
   const handleRemoveStream = (id: string) => {
     // End first (notifies WS clients to drop camera), then remove row.
+    setIsDeleting(true);
     fetchApi(`http://localhost:4000/api/streams/${id}/end`, { method: "POST" })
       .catch(() => {})
       .finally(() => {
         setStreams((prev) => prev.filter((s) => s.id !== id));
-        fetchApi(`http://localhost:4000/api/streams/${id}`, { method: "DELETE" }).catch(() => {});
+        fetchApi(`http://localhost:4000/api/streams/${id}`, { method: "DELETE" })
+          .catch(() => {})
+          .finally(() => {
+            setIsDeleting(false);
+            setDeleteConfirmStream(null);
+          });
       });
   };
 
@@ -161,7 +180,7 @@ export default function StreamsPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => handleRemoveStream(stream.id)}
+                      onClick={() => setDeleteConfirmStream(stream)}
                       className="h-8 w-8 shrink-0 text-muted-foreground hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
                       title="Delete Session Record"
                     >
@@ -220,6 +239,43 @@ export default function StreamsPage() {
           </p>
         )}
       </div>
+
+      <AlertDialog
+        open={!!deleteConfirmStream}
+        onOpenChange={(open) => !open && setDeleteConfirmStream(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogMedia className="bg-destructive/10 text-destructive">
+              <Trash2 className="w-6 h-6" />
+            </AlertDialogMedia>
+            <AlertDialogTitle>Delete session record?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete{" "}
+              <span className="font-semibold text-foreground">
+                {deleteConfirmStream?.caseRef?.title || "this webcam session"}
+              </span>
+              ?
+              <br />
+              <br />
+              This ends the session (if active) and permanently removes its record. This
+              action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setDeleteConfirmStream(null)}>
+              Cancel
+            </AlertDialogCancel>
+            <Button
+              variant="destructive"
+              onClick={() => deleteConfirmStream && handleRemoveStream(deleteConfirmStream.id)}
+              disabled={isDeleting}
+            >
+              {isDeleting ? "Deleting..." : "Delete Record"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

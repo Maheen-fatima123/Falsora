@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Fingerprint, AlertCircle, Loader2, Eye, EyeOff, CheckCircle2 } from "lucide-react";
+import { AlertCircle, Loader2, Eye, EyeOff, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -30,12 +30,21 @@ export default function RegisterPage() {
     e.preventDefault();
     setError("");
 
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError("Enter a valid email address");
+      return;
+    }
     if (password !== confirmPassword) {
       setError("Passwords do not match");
       return;
     }
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters");
+      return;
+    }
+    if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      setError("Password must contain at least one letter and one number");
       return;
     }
 
@@ -45,7 +54,7 @@ export default function RegisterPage() {
       const res = await fetch("http://localhost:4000/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password, roleName: "User" }),
+        body: JSON.stringify({ name, email: trimmedEmail, password, roleName: "User" }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -57,7 +66,7 @@ export default function RegisterPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: trimmedEmail, password }),
       });
       const loginData = await loginRes.json();
       if (!loginRes.ok || !loginData.success) {
@@ -78,15 +87,11 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="flex flex-col items-center gap-6 w-full max-w-md mx-auto mt-12 mb-12">
-      <div className="flex items-center gap-2 text-primary">
-        <Fingerprint className="h-8 w-8" />
-        <span className="text-2xl font-bold tracking-wider">FALSORA</span>
-      </div>
+    <div className="flex w-full flex-col gap-6">
 
-      <Card className="w-full bg-background/60 backdrop-blur-xl border-border/50 shadow-2xl">
-        <CardHeader className="space-y-1 text-center">
-          <CardTitle className="text-2xl">Create a public account</CardTitle>
+      <Card className="w-full rounded-3xl border-0 bg-card/90 shadow-[0_30px_80px_-40px] shadow-primary/40 ring-1 ring-border backdrop-blur [--card-spacing:--spacing(7)]">
+        <CardHeader className="space-y-1">
+          <CardTitle className="font-heading text-3xl font-medium tracking-tight">Create a public account</CardTitle>
           <CardDescription>
             Public Verification Mode — upload suspicious images and get
             explainable analysis. Organizational roles (Reviewer / Admin) are
@@ -110,7 +115,7 @@ export default function RegisterPage() {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="bg-background/50"
+                className="h-11 rounded-xl bg-background/60"
                 disabled={isLoading}
               />
             </div>
@@ -124,7 +129,7 @@ export default function RegisterPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="bg-background/50"
+                className="h-11 rounded-xl bg-background/60"
                 disabled={isLoading}
               />
             </div>
@@ -136,10 +141,10 @@ export default function RegisterPage() {
                   id="password"
                   type={showPassword ? "text" : "password"}
                   required
-                  minLength={6}
+                  minLength={8}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="bg-background/50 pr-10"
+                  className="h-11 rounded-xl bg-background/60 pr-10"
                   disabled={isLoading}
                 />
                 <button
@@ -165,12 +170,16 @@ export default function RegisterPage() {
                 required
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="bg-background/50"
+                className="h-11 rounded-xl bg-background/60"
                 disabled={isLoading}
               />
             </div>
 
             <ul className="text-xs text-muted-foreground space-y-1.5 pt-1">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                Password needs 8+ characters with at least one letter and number
+              </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 mt-0.5 shrink-0" />
                 Check images circulating online for manipulation signs
@@ -181,7 +190,7 @@ export default function RegisterPage() {
               </li>
             </ul>
 
-            <Button type="submit" className="w-full font-semibold mt-2" disabled={isLoading}>
+            <Button type="submit" className="mt-2 h-11 w-full rounded-xl text-base font-medium shadow-[0_12px_30px_-12px] shadow-primary/70" disabled={isLoading}>
               {isLoading ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />

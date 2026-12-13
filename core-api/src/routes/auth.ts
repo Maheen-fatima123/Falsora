@@ -3,11 +3,61 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { prisma } from "../db";
 import { logAuthActivity } from "../utils/authActivity";
-import { loadPermissionsForRole, requireAuth, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
+import { issueCsrfCookie, loadPermissionsForRole, requireAuth, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { permissionsForRole } from "../rbac/permissions";
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || "super-secret-key-change-in-prod";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isValidEmail(email: string): boolean {
+  return EMAIL_REGEX.test(email);
+}
+
+function passwordComplexityError(password: string): string | null {
+  if (typeof password !== "string" || password.length < 8) {
+    return "Password must be at least 8 characters";
+  }
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    return "Password must contain at least one letter and one number";
+  }
+  return null;
+}
+
+// In-memory login lockout (per email). Resets on process restart — acceptable
+// for this deployment's scale; not persisted across instances.
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+const failedLoginAttempts = new Map<
+  string,
+  { count: number; firstAttemptAt: number; lockedUntil: number | null }
+>();
+
+function getLoginLockout(email: string): number {
+  const entry = failedLoginAttempts.get(email);
+  if (!entry || !entry.lockedUntil) return 0;
+  const remaining = entry.lockedUntil - Date.now();
+  return remaining > 0 ? remaining : 0;
+}
+
+function recordFailedLogin(email: string) {
+  const now = Date.now();
+  const entry = failedLoginAttempts.get(email);
+  if (!entry || now - entry.firstAttemptAt > LOGIN_WINDOW_MS) {
+    failedLoginAttempts.set(email, { count: 1, firstAttemptAt: now, lockedUntil: null });
+    return;
+  }
+  entry.count += 1;
+  if (entry.count >= LOGIN_MAX_ATTEMPTS) {
+    entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
+  }
+}
+
+function clearFailedLogin(email: string) {
+  failedLoginAttempts.delete(email);
+}
 
 function issueTokens(
   res: Response,
@@ -42,6 +92,8 @@ function issueTokens(
     path: "/api/auth/refresh",
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
+
+  issueCsrfCookie(res);
 
   return token;
 }
@@ -85,10 +137,19 @@ router.get("/ws-ticket", requireAuth, async (req: AuthenticatedRequest, res: Res
  */
 router.post("/login", async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { password } = req.body;
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
 
     if (!email || !password) {
       return res.status(400).json({ success: false, error: "Email and password are required" });
+    }
+
+    const lockoutRemaining = getLoginLockout(email);
+    if (lockoutRemaining > 0) {
+      return res.status(429).json({
+        success: false,
+        error: `Too many failed attempts. Try again in ${Math.ceil(lockoutRemaining / 60000)} minute(s).`,
+      });
     }
 
     let user: any = null;
@@ -117,7 +178,10 @@ router.post("/login", async (req: Request, res: Response) => {
         return res.status(403).json({ success: false, error: "Account is deactivated" });
       }
       isValidPassword = await bcrypt.compare(password, user.passwordHash);
-    } else {
+    } else if (process.env.NODE_ENV !== "production") {
+      // Dev/demo-only fallback for when the DB is unreachable — all of these
+      // emails already exist as real, bcrypt-backed accounts in normal
+      // operation, so this branch should never fire outside local outages.
       if (email === "admin@falsora.ai" || email === "admin@titli.ai") {
         roleName = "Administrator";
         isValidPassword = password === "admin123";
@@ -131,6 +195,7 @@ router.post("/login", async (req: Request, res: Response) => {
     }
 
     if (!isValidPassword) {
+      recordFailedLogin(email);
       await logAuthActivity({
         action: "LOGIN_FAIL",
         email,
@@ -140,6 +205,8 @@ router.post("/login", async (req: Request, res: Response) => {
       });
       return res.status(401).json({ success: false, error: "Invalid credentials" });
     }
+
+    clearFailedLogin(email);
 
     const permissions = await loadPermissionsForRole(roleName);
 
@@ -280,7 +347,7 @@ router.post("/refresh", async (req: Request, res: Response) => {
  */
 router.post("/forgot-password", async (req: Request, res: Response) => {
   try {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     if (!email) {
       return res.status(400).json({ success: false, error: "Email is required" });
     }
@@ -333,18 +400,21 @@ router.post("/forgot-password", async (req: Request, res: Response) => {
  */
 router.post("/register", async (req: Request, res: Response) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, password } = req.body;
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     let roleName = (req.body.roleName as string) || "User";
 
     if (!name || !email || !password) {
       return res.status(400).json({ success: false, error: "Name, email, and password are required" });
     }
 
-    if (typeof password !== "string" || password.length < 6) {
-      return res.status(400).json({
-        success: false,
-        error: "Password must be at least 6 characters",
-      });
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ success: false, error: "Enter a valid email address" });
+    }
+
+    const passwordError = passwordComplexityError(password);
+    if (passwordError) {
+      return res.status(400).json({ success: false, error: passwordError });
     }
 
     const privileged = roleName === "Reviewer" || roleName === "Administrator";
@@ -567,6 +637,61 @@ router.post(
     } catch (error) {
       console.error("Reset password error:", error);
       return res.status(500).json({ success: false, error: "Failed to reset password" });
+    }
+  }
+);
+
+/**
+ * POST /api/auth/change-password
+ * Self-service password change for the currently authenticated user.
+ */
+router.post(
+  "/change-password",
+  requireAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { currentPassword, newPassword } = req.body;
+      if (!currentPassword || !newPassword) {
+        return res.status(400).json({
+          success: false,
+          error: "Current password and new password are required",
+        });
+      }
+
+      const passwordError = passwordComplexityError(newPassword);
+      if (passwordError) {
+        return res.status(400).json({ success: false, error: passwordError });
+      }
+
+      const userId = req.user!.userId;
+      const user = await prisma.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        return res.status(404).json({ success: false, error: "User not found" });
+      }
+
+      const isCurrentValid = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!isCurrentValid) {
+        return res.status(401).json({ success: false, error: "Current password is incorrect" });
+      }
+
+      const hashedPassword = await bcrypt.hash(newPassword, 10);
+      await prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash: hashedPassword },
+      });
+
+      await logAuthActivity({
+        action: "PASSWORD_RESET",
+        email: user.email,
+        userId: user.id,
+        req,
+        metadata: { by: "self" },
+      });
+
+      return res.json({ success: true, message: "Password changed successfully" });
+    } catch (error) {
+      console.error("Change password error:", error);
+      return res.status(500).json({ success: false, error: "Failed to change password" });
     }
   }
 );

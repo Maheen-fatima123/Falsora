@@ -2,11 +2,12 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { Camera, Fingerprint, Loader2, ShieldCheck } from "lucide-react";
+import { Camera, Loader2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { LiveSessionRoom } from "@/components/live-session-room";
 import { stopMediaStream } from "@/lib/mediaStream";
+import { FalsoraLogo } from "@/components/brand/logo";
 
 const API =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/api$/, "") || "http://localhost:4000";
@@ -92,10 +93,11 @@ export default function GuestJoinPage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="border-b border-border/50 px-4 py-3 flex items-center gap-2">
-        <Fingerprint className="h-5 w-5 text-primary" />
-        <span className="font-bold tracking-wider">FALSORA</span>
-        <span className="text-xs text-muted-foreground ml-2">Live verification invite</span>
+      <header className="border-b border-border/50 px-4 py-3 flex items-center gap-3">
+        <FalsoraLogo />
+        <span className="text-xs text-muted-foreground border-l border-border/60 pl-3">
+          Live verification invite
+        </span>
       </header>
 
       <main className="mx-auto max-w-5xl p-4 md:p-8">
