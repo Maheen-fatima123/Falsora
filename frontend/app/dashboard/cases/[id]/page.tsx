@@ -102,6 +102,10 @@ export default function CaseDetailPage() {
   const [awaitingResults, setAwaitingResults] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [activeViewMode, setActiveViewMode] = useState<"rgb" | "ela" | "bbox" | "gradcam" | "heatmap">("rgb");
+  const jumpToViewer = (mode: "rgb" | "ela" | "bbox" | "gradcam" | "heatmap") => {
+    setActiveViewMode(mode);
+    document.getElementById("media-viewer")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   // Natural pixel size of the case image — the face box is in these coordinates.
   const [mediaSize, setMediaSize] = useState<{ w: number; h: number } | null>(null);
   const autoOpenedGradcam = useRef(false);
@@ -552,7 +556,7 @@ export default function CaseDetailPage() {
         
         {/* Left Column: Media Inspector (2 Cols) */}
         <div className="lg:col-span-2 flex flex-col gap-4">
-          <Card className="bg-background/60 backdrop-blur border-border/50 overflow-hidden p-0 py-0 gap-0">
+          <Card id="media-viewer" className="bg-background/60 backdrop-blur border-border/50 overflow-hidden p-0 py-0 gap-0">
             {/* Viewport Control Bar — wrap so icons/labels never clip */}
             <div className="flex flex-col gap-2 px-3 py-2 border-b border-border/50 bg-muted/40 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-1">
@@ -1021,7 +1025,7 @@ export default function CaseDetailPage() {
                 <Cpu className="h-4 w-4 text-primary" /> Decision Intelligence
               </CardTitle>
               <CardDescription className="text-xs">
-                Aggregated trust score · Low / Medium / High (module 6.8)
+                Aggregated trust score · Low / Medium / High
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-1 text-xs">
@@ -1119,7 +1123,7 @@ export default function CaseDetailPage() {
                 <Scan className="h-4 w-4 text-sky-500" /> Verification Pipeline
               </CardTitle>
               <CardDescription className="text-xs">
-                Orchestrated stages · Upload → AI → Trust (module 6.9)
+                Orchestrated stages · Upload → AI → Trust
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-1 text-xs">
@@ -1223,7 +1227,7 @@ export default function CaseDetailPage() {
                 <Layers className="h-4 w-4 text-amber-500" /> AI Interpretability
               </CardTitle>
               <CardDescription className="text-xs">
-                Grad-CAM evidence for the deepfake branch (module 6.7)
+                Grad-CAM evidence for the deepfake branch
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-1 text-xs">
@@ -1257,7 +1261,7 @@ export default function CaseDetailPage() {
                       size="sm"
                       variant="outline"
                       className="h-7 text-xs gap-1"
-                      onClick={() => setActiveViewMode("gradcam")}
+                      onClick={() => jumpToViewer("gradcam")}
                     >
                       Show overlay
                     </Button>
@@ -1266,7 +1270,7 @@ export default function CaseDetailPage() {
                         size="sm"
                         variant="outline"
                         className="h-7 text-xs gap-1"
-                        onClick={() => setActiveViewMode("heatmap")}
+                        onClick={() => jumpToViewer("heatmap")}
                       >
                         Raw heatmap
                       </Button>
@@ -1275,7 +1279,7 @@ export default function CaseDetailPage() {
                       size="sm"
                       variant="ghost"
                       className="h-7 text-xs"
-                      onClick={() => setActiveViewMode("rgb")}
+                      onClick={() => jumpToViewer("rgb")}
                     >
                       Original
                     </Button>

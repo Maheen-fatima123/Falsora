@@ -357,7 +357,7 @@ export default function SettingsPage() {
             <div>
               <CardTitle>Auth activity</CardTitle>
               <CardDescription className="text-xs text-muted-foreground mt-1">
-                Login, logout, register, and password events (module 6.1).
+                Login, logout, register, and password events.
               </CardDescription>
             </div>
             <Button
