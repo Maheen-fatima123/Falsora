@@ -35,6 +35,18 @@ import {
   Focus,
 } from "lucide-react";
 
+/** Human-readable labels for the raw FinalVerdict enum from the decision
+ * engine (core-api/src/utils/verdicts.ts) — SUSPICIOUS/INCONCLUSIVE both mean
+ * "AI evidence wasn't conclusive enough to auto-clear or auto-flag", but
+ * SUSPICIOUS carries real moderate-or-higher AI evidence and should read as
+ * a stronger signal than a true toss-up. */
+const VERDICT_LABELS: Record<string, string> = {
+  GENUINE: "Genuine",
+  MANIPULATED: "Manipulated",
+  SUSPICIOUS: "Suspicious — Review Recommended",
+  INCONCLUSIVE: "Inconclusive",
+};
+
 /** Renders one AI Detection Breakdown row from a real 0.0-1.0 model score
  * (or an N/A state when no signal exists for that branch). */
 const PIPELINE_STEPS = [
@@ -411,7 +423,8 @@ export default function CaseDetailPage() {
                   <span>
                     Verdict:{" "}
                     <span className="text-foreground font-medium font-mono">
-                      {caseDetails.latestVerdict.finalVerdict}
+                      {VERDICT_LABELS[caseDetails.latestVerdict.finalVerdict] ??
+                        caseDetails.latestVerdict.finalVerdict}
                     </span>
                     {typeof caseDetails.latestVerdict.confidence === "number" && (
                       <> ({Math.round(caseDetails.latestVerdict.confidence * 100)}%)</>

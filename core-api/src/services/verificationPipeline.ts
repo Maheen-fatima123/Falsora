@@ -305,7 +305,28 @@ async function loadInputs(job: Job) {
   };
 }
 
-/** The most suspicious branch decides both the score and its label (issue #19). */
+// Reliability weight per branch, taken from each model's own measured test
+// metric in README_AI.md/MODEL_CARD.md (M3: deepfake test video_auc=0.987;
+// M4: tampering test image_auc=0.878; AI_GENERATED uses a third-party
+// pretrained checkpoint with no in-repo benchmark, so it is weighted like
+// the other auxiliary branch rather than the primary one). A noisier branch
+// can still push the score up or down, but it can no longer single-handedly
+// override a confident, more reliable branch the way a raw max did.
+const BRANCH_WEIGHT: Record<string, number> = {
+  DEEPFAKE: 0.6,
+  TAMPERING: 0.3,
+  AI_GENERATED: 0.3,
+};
+
+/**
+ * Fuses whichever branches ran into one score, weighted by each branch's own
+ * measured reliability (see BRANCH_WEIGHT) instead of blindly taking
+ * whichever branch happened to score highest ("most suspicious wins",
+ * issue #19) — that let a single weaker branch's false positive override a
+ * stronger branch's correct, confident "clean" verdict. `manipulationType`
+ * still reports the single most suspicious branch, for display/explanation
+ * only; it no longer decides the score by itself.
+ */
 function readScores(analysis: ForgeryAnalysis | null) {
   const fr = analysis?.forgery_result;
   const branches: [string, number | null][] = [
@@ -313,17 +334,31 @@ function readScores(analysis: ForgeryAnalysis | null) {
     ["TAMPERING", fr?.tampering?.probability_tampered ?? null],
     ["AI_GENERATED", fr?.synthetic?.probability_synthetic ?? null],
   ];
-  let manipulationType: string | null = null;
-  let score = 0.5; // cautious default without AI evidence
-  for (const [label, value] of branches) {
-    // Ties keep the earlier branch
-    if (value !== null && (manipulationType === null || value > score)) {
-      manipulationType = label;
-      score = value;
-    }
+  const present = branches.filter(
+    (b): b is [string, number] => b[1] !== null
+  );
+  if (present.length === 0) {
+    // No branch scored — same as having no AI evidence.
+    return { score: 0.5, manipulationType: null, available: false };
   }
-  // A reply in which no branch scored is the same as having no AI evidence
-  return { score, manipulationType, available: manipulationType !== null };
+
+  const [firstLabel, firstValue] = present[0]!;
+  let manipulationType = firstLabel;
+  let maxValue = firstValue;
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (const [label, value] of present) {
+    if (value > maxValue) {
+      manipulationType = label;
+      maxValue = value;
+    }
+    const weight = BRANCH_WEIGHT[label] ?? 0.3;
+    weightedSum += value * weight;
+    weightTotal += weight;
+  }
+  const score = weightedSum / weightTotal;
+
+  return { score, manipulationType, available: true };
 }
 
 async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise<void> {
@@ -352,7 +387,7 @@ async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise
     priorEvidence: input.fingerprintKind !== null,
     aiAvailable: scores.available,
   });
-  const finalVerdict = verdictFromRisk(riskLevel, status);
+  const finalVerdict = verdictFromRisk(riskLevel, status, scores.score);
 
   const elaUrl = publishEvidenceFile(analysis?.ela_path, "ela", caseId);
   const published = publishExplanationArtifacts(analysis?.explanation ?? null, caseId);

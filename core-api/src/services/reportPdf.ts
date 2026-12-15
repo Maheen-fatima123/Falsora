@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import PDFDocument from "pdfkit";
 import type { ReportData } from "./reportData";
+import { VERDICT_LABELS, type FinalVerdict } from "../utils/verdicts";
 
 /** Module 6.10 — draws a forensic report. No database or disk access. */
 
@@ -95,7 +96,10 @@ export function renderReportPdf(data: ReportData, info: ReportInfo): Promise<Buf
 
   // ---- 1 ----
   heading("Result");
-  row("Verdict", data.verdict ?? "No verdict recorded");
+  row(
+    "Verdict",
+    data.verdict ? (VERDICT_LABELS[data.verdict as FinalVerdict] ?? data.verdict) : "No verdict recorded"
+  );
   row(
     "Basis",
     data.reviewed

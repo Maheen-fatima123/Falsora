@@ -42,6 +42,14 @@ export type ReportCase = {
   verdict: string | null;
 };
 
+/** Human-readable labels for the raw FinalVerdict enum (core-api/src/utils/verdicts.ts). */
+const VERDICT_LABELS: Record<string, string> = {
+  GENUINE: "Genuine",
+  MANIPULATED: "Manipulated",
+  SUSPICIOUS: "Suspicious — Review Recommended",
+  INCONCLUSIVE: "Inconclusive",
+};
+
 const CONTENTS = [
   "Verdict, risk level and trust score",
   "Original file's SHA-256",
@@ -173,7 +181,9 @@ export function ForensicReportModal({
 
         <div className="flex flex-wrap gap-2 text-xs">
           <Badge variant="outline">Status: {caseData.status}</Badge>
-          <Badge variant="outline">Verdict: {caseData.verdict ?? "none yet"}</Badge>
+          <Badge variant="outline">
+            Verdict: {caseData.verdict ? (VERDICT_LABELS[caseData.verdict] ?? caseData.verdict) : "none yet"}
+          </Badge>
           <Badge variant="outline">Risk: {caseData.riskLevel ?? "pending"}</Badge>
           <Badge variant="outline">
             Trust: {caseData.trustScore == null ? "N/A" : `${Math.round(caseData.trustScore * 100)}%`}
