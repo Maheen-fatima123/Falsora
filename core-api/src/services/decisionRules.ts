@@ -20,6 +20,8 @@ const RULE_TEXT: Record<string, string> = {
   classify_low_risk_band: "Trust score is in the low-risk range",
   classify_medium_risk_band: "Trust score is in the medium-risk range",
   classify_high_risk_band: "Trust score is in the high-risk range",
+  low_quality_image_caveat:
+    "Image resolution is low, so AI detection is less reliable on this file",
 };
 
 /** Reasons from a stored rule trace, in the order the rules were applied. */

@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Settings, Key, Trash2, Copy, Check, AlertTriangle, UserPlus } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
-import { Slider } from "@/components/ui/slider";
 import { toast } from "sonner";
 import { fetchApi } from "@/lib/api";
 import {
@@ -31,11 +30,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { KeyRound } from "lucide-react";
 
-const DEFAULT_THRESHOLD = 85;
-const THRESHOLD_STORAGE_KEY = "falsora_autoflag_threshold";
-
 export default function SettingsPage() {
-  const [threshold, setThreshold] = React.useState([DEFAULT_THRESHOLD]);
   const [isPurging, setIsPurging] = React.useState(false);
   const [purgeConfirmOpen, setPurgeConfirmOpen] = React.useState(false);
   const [newAccountName, setNewAccountName] = React.useState("");
@@ -102,10 +97,6 @@ export default function SettingsPage() {
   React.useEffect(() => {
     fetchAccounts();
     fetchActivity();
-    const stored = Number(localStorage.getItem(THRESHOLD_STORAGE_KEY));
-    if (Number.isFinite(stored) && stored >= 50 && stored <= 99) {
-      setThreshold([stored]);
-    }
   }, [fetchAccounts, fetchActivity]);
 
   // Re-fetch when tab becomes visible (e.g. after logging in as another role in another tab)
@@ -166,18 +157,6 @@ export default function SettingsPage() {
     } finally {
       setActionLoadingId(null);
     }
-  };
-
-  const handleResetThresholdDefaults = () => {
-    setThreshold([DEFAULT_THRESHOLD]);
-    localStorage.removeItem(THRESHOLD_STORAGE_KEY);
-    toast.success(`Reset to default (${DEFAULT_THRESHOLD}%)`);
-  };
-
-  const handleApplyThresholds = () => {
-    const value = Array.isArray(threshold) ? threshold[0] : threshold;
-    localStorage.setItem(THRESHOLD_STORAGE_KEY, String(value));
-    toast.success(`Auto-flag threshold set to ${value}%`);
   };
 
   const handlePurgeCache = async () => {
@@ -433,39 +412,6 @@ export default function SettingsPage() {
               </div>
             )}
           </CardContent>
-        </Card>
-
-        <Card className="bg-background/60 backdrop-blur border-border/50">
-          <CardHeader>
-            <CardTitle>Detection Thresholds</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4 border-t border-border/50 pt-6">
-            <div className="space-y-2">
-              <div className="flex justify-between">
-                <Label>Deepfake Confidence Threshold (Auto-Flag)</Label>
-                <span className="text-sm font-medium text-primary">
-                  {Array.isArray(threshold) ? threshold[0] : threshold}%
-                </span>
-              </div>
-              <Slider 
-                min={50} 
-                max={99} 
-                step={1}
-                value={threshold} 
-                onValueChange={(val) => setThreshold(Array.isArray(val) ? val : [val])} 
-                className="w-full py-4 cursor-pointer" 
-              />
-              <p className="text-xs text-muted-foreground">Any media scoring above this will automatically generate an Alert.</p>
-            </div>
-          </CardContent>
-          <CardFooter className="justify-end border-t border-border/50 pt-4">
-            <Button variant="secondary" className="cursor-pointer" onClick={handleResetThresholdDefaults}>
-              Reset Defaults
-            </Button>
-            <Button className="ml-2 cursor-pointer" onClick={handleApplyThresholds}>
-              Apply Thresholds
-            </Button>
-          </CardFooter>
         </Card>
 
         <Card className="bg-background/60 backdrop-blur border-destructive/20">

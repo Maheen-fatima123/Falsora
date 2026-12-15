@@ -27,7 +27,7 @@ import { notifyAdmins, notifyCaseEvent } from "../utils/notify";
 import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
 import { verdictConfidence, verdictFromRisk } from "../utils/verdicts";
 import { analyzeForgery, type ForgeryAnalysis } from "./aiEngine";
-import { decideCase, getTrustScore } from "./decisionEngine";
+import { decideCase, getTrustScore, MIN_RELIABLE_DIMENSION } from "./decisionEngine";
 
 export const PIPELINE_STAGES = [
   "UPLOAD",
@@ -295,12 +295,20 @@ async function loadInputs(job: Job) {
   const fingerprintKind: "exact" | "near" | null =
     earlier.length === 0 ? null : earlier.some((e) => e.sha256 === fp?.sha256) ? "exact" : "near";
 
+  // "WxH" string set at upload time (6.2). Malformed/absent -> not flagged;
+  // this is an informational caveat, not something to fail the job over.
+  const dims = mediaRef.resolution?.match(/^(\d+)x(\d+)$/);
+  const lowQuality = dims
+    ? Math.min(Number(dims[1]), Number(dims[2])) < MIN_RELIABLE_DIMENSION
+    : false;
+
   return {
     buffer: fs.readFileSync(file),
     fileName: path.basename(file),
     exifFlags,
     integrityScore: mediaRef.sourceMetadata?.integrityScore ?? null,
     fingerprintKind,
+    lowQuality,
     accessMode: accessModeForAuthorRole(job.caseRef.author?.role?.name),
   };
 }
@@ -386,6 +394,7 @@ async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise
   const { status, riskLevel, ruleTrace } = decideCase(trust, {
     priorEvidence: input.fingerprintKind !== null,
     aiAvailable: scores.available,
+    lowQuality: input.lowQuality,
   });
   const finalVerdict = verdictFromRisk(riskLevel, status, scores.score);
 
