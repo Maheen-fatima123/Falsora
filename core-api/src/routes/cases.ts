@@ -1096,6 +1096,10 @@ router.post("/upload", (req: Request, res: Response, next) => {
             hammingDistance: hit.hammingDistance,
             matchedMediaId: hit.mediaId,
             note: "Image matches prior evidence in the system; your own case is still created.",
+            message:
+              hit.matchType === "EXACT_SHA256"
+                ? "This image exactly matches evidence already in the system from another case. Your case has been created and flagged for review."
+                : `This image closely matches evidence already in the system (similarity ${(hit.similarityScore * 100).toFixed(0)}%). Your case has been created and flagged for review.`,
           };
         }
       } catch (dupErr) {
@@ -1277,6 +1281,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
 
     return res.status(201).json({
       success: true,
+      isDuplicate: Boolean(duplicateInfo?.isDuplicate),
       message: duplicateInfo?.isDuplicate
         ? duplicateInfo.message
         : "Image validated and preprocessed; verification pipeline started.",
