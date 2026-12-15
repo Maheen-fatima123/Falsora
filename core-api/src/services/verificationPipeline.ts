@@ -326,6 +326,15 @@ const BRANCH_WEIGHT: Record<string, number> = {
   AI_GENERATED: 0.3,
 };
 
+// A branch scoring at/above this is a "loud alarm": strong, specific evidence
+// of its own manipulation type (e.g. a fully AI-generated image has no face
+// to swap and nothing spliced in, so DEEPFAKE/TAMPERING legitimately read
+// near-zero — that's not corroborating "clean", it's just the wrong detector
+// for this forgery type). Averaging such a case dilutes a correct, confident
+// catch into a false "looks fine". Below this threshold a high-ish single
+// branch is still treated as ordinary noise and left to the weighted average.
+const ALARM_THRESHOLD = 0.7;
+
 /**
  * Fuses whichever branches ran into one score, weighted by each branch's own
  * measured reliability (see BRANCH_WEIGHT) instead of blindly taking
@@ -334,6 +343,14 @@ const BRANCH_WEIGHT: Record<string, number> = {
  * stronger branch's correct, confident "clean" verdict. `manipulationType`
  * still reports the single most suspicious branch, for display/explanation
  * only; it no longer decides the score by itself.
+ *
+ * On top of the weighted average, a loud-alarm floor (see ALARM_THRESHOLD)
+ * stops the opposite failure: different branches target different forgery
+ * types, so two branches legitimately scoring low (wrong detector for this
+ * case) must not be allowed to average away a third branch's strong,
+ * specific catch. The floor only engages above ALARM_THRESHOLD, so it can't
+ * reopen issue #19 — a merely elevated-but-not-confident single branch still
+ * just feeds the weighted average like before.
  */
 function readScores(analysis: ForgeryAnalysis | null) {
   const fr = analysis?.forgery_result;
@@ -364,7 +381,14 @@ function readScores(analysis: ForgeryAnalysis | null) {
     weightedSum += value * weight;
     weightTotal += weight;
   }
-  const score = weightedSum / weightTotal;
+  let score = weightedSum / weightTotal;
+
+  // Loud-alarm floor: a confident single branch can raise the fused score,
+  // never lower it — it only protects against dilution, it never overrides
+  // a higher weighted score from multiple agreeing branches.
+  if (maxValue >= ALARM_THRESHOLD && score < maxValue) {
+    score = maxValue;
+  }
 
   return { score, manipulationType, available: true };
 }

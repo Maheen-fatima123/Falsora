@@ -1083,9 +1083,33 @@ export default function CaseDetailPage() {
                   )}
                   {(caseDetails?.decision?.ruleTrace as any)?.breakdown ||
                   (caseDetails?.latestVerdict?.ruleTrace as any)?.breakdown ? (
-                    <div className="grid grid-cols-3 gap-2 pt-1">
-                      {(["forgery_factor", "exif_factor", "fingerprint_factor"] as const).map(
-                        (key) => {
+                    <div className="space-y-1 pt-1">
+                      <p className="text-[10px] text-muted-foreground">
+                        Higher % = more trustworthy on that signal (not risk).
+                      </p>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            {
+                              key: "forgery_factor",
+                              label: "Forgery trust",
+                              title:
+                                "How clean the AI forgery branches (deepfake/tampering/AI-generated) found this image. Higher = fewer signs of manipulation.",
+                            },
+                            {
+                              key: "exif_factor",
+                              label: "Metadata trust",
+                              title:
+                                "How trustworthy the file's metadata (EXIF) looks. Higher = cleaner/more consistent metadata; missing metadata lowers this but isn't proof of tampering.",
+                            },
+                            {
+                              key: "fingerprint_factor",
+                              label: "Uniqueness trust",
+                              title:
+                                "Whether this exact image is new or already exists elsewhere in the system. Higher = unique; lower = duplicate/near-duplicate of prior evidence.",
+                            },
+                          ] as const
+                        ).map(({ key, label, title }) => {
                           const bd =
                             (caseDetails?.decision?.ruleTrace as any)?.breakdown ||
                             (caseDetails?.latestVerdict?.ruleTrace as any)
@@ -1095,10 +1119,11 @@ export default function CaseDetailPage() {
                           return (
                             <div
                               key={key}
-                              className="rounded border border-border/40 p-1.5 text-center"
+                              title={title}
+                              className="rounded border border-border/40 p-1.5 text-center cursor-help"
                             >
-                              <div className="text-[9px] text-muted-foreground uppercase">
-                                {key.replace("_factor", "")}
+                              <div className="text-[9px] text-muted-foreground">
+                                {label}
                               </div>
                               <div className="font-mono font-semibold">
                                 {typeof v === "number"
@@ -1107,8 +1132,8 @@ export default function CaseDetailPage() {
                               </div>
                             </div>
                           );
-                        }
-                      )}
+                        })}
+                      </div>
                     </div>
                   ) : null}
                 </>
