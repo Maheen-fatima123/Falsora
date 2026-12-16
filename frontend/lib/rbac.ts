@@ -27,12 +27,14 @@ export function navForRole(role: string | undefined | null): NavItem[] {
       return [
         { title: "My Queue", url: "/dashboard/reviewer", icon: "home" },
         { title: "My Cases", url: "/dashboard/cases", icon: "folder" },
+        { title: "Live Monitor", url: "/dashboard/streams", icon: "streams" },
         { title: "Alerts", url: "/dashboard/alerts", icon: "alerts" },
         { title: "Analytics", url: "/dashboard/analytics", icon: "analytics" },
       ];
     case "User":
       return [
         { title: "Check Image", url: "/dashboard/user", icon: "home" },
+        { title: "Live Check", url: "/dashboard/streams", icon: "streams" },
         { title: "My Submissions", url: "/dashboard/cases", icon: "folder" },
         { title: "My Notifications", url: "/dashboard/alerts", icon: "bell" },
       ];
@@ -72,9 +74,15 @@ export function canAccessPath(role: string | undefined | null, pathname: string)
   const allowedPrefixes: string[] = (() => {
     switch (role) {
       case "Reviewer":
-        return ["/dashboard/reviewer", "/dashboard/cases", "/dashboard/alerts", "/dashboard/analytics"];
+        return [
+          "/dashboard/reviewer",
+          "/dashboard/cases",
+          "/dashboard/alerts",
+          "/dashboard/analytics",
+          "/dashboard/streams",
+        ];
       case "User":
-        return ["/dashboard/user", "/dashboard/cases", "/dashboard/alerts"];
+        return ["/dashboard/user", "/dashboard/cases", "/dashboard/alerts", "/dashboard/streams"];
       case "Administrator":
       default:
         return [
@@ -119,9 +127,15 @@ export function hasPermission(
     case "Administrator":
       return true;
     case "Reviewer":
-      return ["cases:read", "cases:review", "analytics:read"].includes(permission);
+      return ["cases:read", "cases:review", "analytics:read", "streams:read"].includes(permission);
     case "User":
-      return ["cases:read", "cases:write", "cases:delete"].includes(permission);
+      return [
+        "cases:read",
+        "cases:write",
+        "cases:delete",
+        "streams:start",
+        "streams:read",
+      ].includes(permission);
     default:
       return false;
   }

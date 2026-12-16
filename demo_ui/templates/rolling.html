@@ -1,40 +1,50 @@
 {% extends "base.html" %}
+{% set labels = {
+  'ok': ('Looks genuine', 'ok'),
+  'watch': ('Uncertain — keep watching', 'watch'),
+  'high_risk': ('Possible deepfake detected', 'high_risk'),
+  'insufficient_data': ('Analyzing…', 'insufficient_data'),
+} %}
 {% block content %}
 <div class="card">
-  <h3>Live Rolling Score &amp; HIGH-RISK Alert — real webcam, real model</h3>
-  <p>Captures a frame from your webcam roughly once a second, scores each one with the
-     quantized ONNX deepfake model (<code>falsora_ai.service.predict_frame.FramePredictor</code>),
-     and pushes the result into <code>falsora_ai.engine_616.rolling.RollingScoreEngine</code> —
-     the exact call shape module 6.14's WebSocket server will use per incoming frame.</p>
+  <h3>Live Stream Check</h3>
+  <p>Turns on your camera and checks the live video, frame by frame, for signs of face
+     manipulation. A result only counts once a few frames in a row agree — one odd frame
+     won't trigger an alert on its own.</p>
 
   {% if not live_model_available %}
-  <div class="error">Live model not loaded (no quantized ONNX file found) — only the manual override below will work.</div>
+  <div class="error">The live model isn't loaded on this machine — only the demo controls below will work.</div>
   {% endif %}
 
-  <video id="webcam" width="320" height="240" autoplay muted playsinline style="border:1px solid #ccc;border-radius:6px;"></video>
+  <video id="webcam" width="320" height="240" autoplay muted playsinline
+         style="border:1px solid #e7e7e7;border-radius:12px;background:#fafafa;"></video>
   <canvas id="capture" width="320" height="240" style="display:none;"></canvas>
-  <br>
-  <button id="startBtn" type="button" {{ "disabled" if not live_model_available }}>Start live scoring</button>
-  <button id="stopBtn" type="button" disabled style="background:#888;">Stop</button>
+  <br><br>
+  <button id="startBtn" type="button" {{ "disabled" if not live_model_available }}>Start check</button>
+  <button id="stopBtn" type="button" disabled style="background:#8a8a8a;">Stop</button>
 
-  <div id="liveState" style="margin-top:14px;"></div>
+  <div id="liveState" style="margin-top:18px;"></div>
 </div>
 
 <div class="card">
-  <h3>Manual override</h3>
-  <p>For forcing a deterministic HIGH_RISK transition on demand during a live demo,
-     instead of relying on the webcam producing one.</p>
-  <form method="post" action="/rolling/push">
-    <label>Simulated P(fake) for this frame: </label>
-    <input type="number" name="probability_fake" min="0" max="1" step="0.01" value="0.5" required>
-    <br><br>
-    <label><input type="checkbox" name="quality_ok" checked> Frame quality OK (unchecked = down-weighted, simulating module 6.15's low-quality flag)</label>
-    <br><br>
-    <button type="submit">Push frame</button>
-  </form>
-  <form method="post" action="/rolling/reset" style="margin-top:10px;">
-    <button type="submit" style="background:#888;">Reset session</button>
-  </form>
+  <details>
+    <summary style="cursor:pointer;font-weight:600;">Demo controls — simulate a result without a real face</summary>
+    <p style="margin-top:12px;">Useful for showing the high-risk alert on demand, instead of waiting for the
+       camera to produce one.</p>
+    <form method="post" action="/rolling/push">
+      <label for="susp">Suspicion level: <span id="suspLabel">50%</span></label><br>
+      <input id="susp" type="range" name="probability_fake" min="0" max="1" step="0.01" value="0.5"
+             oninput="document.getElementById('suspLabel').textContent = Math.round(this.value*100) + '%'"
+             style="width:260px;vertical-align:middle;">
+      <br><br>
+      <label><input type="checkbox" name="quality_ok" checked> This frame is clear (uncheck to simulate a blurry/bad frame)</label>
+      <br><br>
+      <button type="submit">Push this frame</button>
+    </form>
+    <form method="post" action="/rolling/reset" style="margin-top:10px;">
+      <button type="submit" style="background:#8a8a8a;">Reset</button>
+    </form>
+  </details>
 </div>
 
 <script>
@@ -48,9 +58,12 @@
   let stream = null;
   let intervalId = null;
 
-  function stateColor(state) {
-    return { ok: "#1a7a1a", watch: "#b8860b", high_risk: "#b00020", insufficient_data: "#888" }[state] || "#888";
-  }
+  const STATE_META = {
+    ok: { label: "Looks genuine", color: "#1a7a3c", bg: "#eaf7ee" },
+    watch: { label: "Uncertain — keep watching", color: "#9a6b00", bg: "#fff6e0" },
+    high_risk: { label: "Possible deepfake detected", color: "#b42318", bg: "#fdecea" },
+    insufficient_data: { label: "Analyzing…", color: "#6b6b6b", bg: "#f2f2f2" },
+  };
 
   async function captureAndPush() {
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -64,20 +77,32 @@
         liveState.innerHTML = `<div class="error">${data.error}</div>`;
         return;
       }
+      const meta = STATE_META[data.risk_state] || STATE_META.insufficient_data;
+      const confidencePct = Math.round(data.rolling_authenticity * 100);
       const alertBanner = data.alert_triggered
-        ? `<div class="banner" style="background:#fdecea;border-color:#e57373;">HIGH-RISK alert just fired — ${data.evidence_paths.length} evidence snapshot(s) saved.</div>`
+        ? `<div class="banner" style="background:#fdecea;border-color:#e57373;">High-risk alert just triggered — a snapshot was saved as evidence.</div>`
         : "";
+      const faceNote = data.face_detected
+        ? ""
+        : `<p style="color:#6b6b6b;font-size:0.88em;margin:6px 0 0;">No face detected in this frame — move closer or improve lighting.</p>`;
       liveState.innerHTML = `
         ${alertBanner}
-        <table>
-          <tr><th>Risk state</th><td style="color:${stateColor(data.risk_state)};font-weight:bold;">${data.risk_state.toUpperCase()}</td></tr>
-          <tr><th>Rolling authenticity</th><td>${data.rolling_authenticity}</td></tr>
-          <tr><th>Rolling P(fake)</th><td>${data.rolling_probability_fake}</td></tr>
-          <tr><th>Face detected this frame</th><td>${data.face_detected ? "yes" : "no"}</td></tr>
-          <tr><th>Frames in buffer</th><td>${data.frames_in_buffer} / ${data.buffer_capacity}</td></tr>
-          <tr><th>Frames processed (total)</th><td>${data.frames_processed_total}</td></tr>
-          <tr><th>Inference latency</th><td>${data.latency_ms} ms</td></tr>
-        </table>`;
+        <span class="pill" style="color:${meta.color};background:${meta.bg};">
+          <span class="dot"></span>${meta.label}
+        </span>
+        <p style="margin:12px 0 0;font-size:0.95em;">Confidence this is a real face: <strong>${confidencePct}%</strong></p>
+        <p style="margin:4px 0 0;color:#6b6b6b;font-size:0.85em;">Based on ${data.frames_in_buffer} of the last ${data.buffer_capacity} frames seen (${data.frames_processed_total} total).</p>
+        ${faceNote}
+        <details class="tech">
+          <summary>Technical details</summary>
+          <table>
+            <tr><th>Risk state</th><td>${data.risk_state}</td></tr>
+            <tr><th>Rolling authenticity</th><td>${data.rolling_authenticity}</td></tr>
+            <tr><th>Rolling P(fake)</th><td>${data.rolling_probability_fake}</td></tr>
+            <tr><th>Face detected this frame</th><td>${data.face_detected ? "yes" : "no"}</td></tr>
+            <tr><th>Inference latency</th><td>${data.latency_ms} ms</td></tr>
+          </table>
+        </details>`;
     } catch (err) {
       liveState.innerHTML = `<div class="error">Push failed: ${err}</div>`;
     }
@@ -87,7 +112,7 @@
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
     } catch (err) {
-      liveState.innerHTML = `<div class="error">Could not access webcam: ${err}</div>`;
+      liveState.innerHTML = `<div class="error">Could not access the camera: ${err}</div>`;
       return;
     }
     video.srcObject = stream;
@@ -105,43 +130,45 @@
 })();
 </script>
 
-<div class="card">
-  <h3>Config in use (<code>LiveConfig</code>)</h3>
-  <table>
-    <tr><th>Buffer size</th><td>{{ config.buffer_size }} frames</td></tr>
-    <tr><th>HIGH_RISK threshold</th><td>&lt; {{ config.high_risk_threshold }} authenticity</td></tr>
-    <tr><th>WATCH threshold</th><td>&lt; {{ config.watch_threshold }} authenticity</td></tr>
-    <tr><th>Hysteresis</th><td>{{ config.hysteresis }}</td></tr>
-    <tr><th>Min frames for a verdict</th><td>{{ config.min_frames_for_verdict }}</td></tr>
-  </table>
-</div>
-
 {% if state %}
 <div class="card">
-  <h3>Current verdict</h3>
-  <table>
-    <tr><th>Risk state</th><td class="state-{{ state.risk_state.value }}">{{ state.risk_state.value | upper }}</td></tr>
-    <tr><th>Rolling authenticity</th><td>{{ state.rolling_authenticity | round(4) }}</td></tr>
-    <tr><th>Rolling P(fake)</th><td>{{ state.rolling_probability_fake | round(4) }}</td></tr>
-    <tr><th>Frames in buffer</th><td>{{ state.frames_in_buffer }} / {{ state.buffer_capacity }}</td></tr>
-    <tr><th>Frames processed (total)</th><td>{{ state.frames_processed_total }}</td></tr>
-    <tr><th>Alert just fired?</th><td>{{ "YES — transitioned into HIGH_RISK" if state.alert_triggered else "no" }}</td></tr>
-  </table>
-
-  {% if history %}
-  <h4>Buffer contents (oldest &rarr; newest)</h4>
-  <table>
-    <tr><th>#</th><th>P(fake)</th><th>Authenticity</th><th>Quality OK</th></tr>
-    {% for f in history %}
-    <tr>
-      <td>{{ f.frame_index }}</td>
-      <td>{{ f.probability_fake | round(3) }}</td>
-      <td>{{ f.authenticity | round(3) }}</td>
-      <td>{{ "yes" if f.quality_ok else "no (down-weighted)" }}</td>
-    </tr>
-    {% endfor %}
-  </table>
+  {% set meta = labels.get(state.risk_state.value, ('Analyzing…', 'insufficient_data')) %}
+  <span class="pill state-{{ meta[1] }}" style="background:var(--{{ meta[1] }}-bg);">
+    <span class="dot"></span>{{ meta[0] }}
+  </span>
+  <p style="margin:12px 0 0;">Confidence this is a real face: <strong>{{ (state.rolling_authenticity * 100) | round | int }}%</strong></p>
+  <p style="margin:4px 0 0;color:#6b6b6b;font-size:0.85em;">Based on {{ state.frames_in_buffer }} of the last {{ state.buffer_capacity }} frames seen ({{ state.frames_processed_total }} total).</p>
+  {% if state.alert_triggered %}
+  <div class="banner" style="margin-top:12px;">High-risk alert just triggered — a snapshot was saved as evidence.</div>
   {% endif %}
+
+  <details class="tech">
+    <summary>Technical details</summary>
+    <table>
+      <tr><th>Risk state</th><td>{{ state.risk_state.value }}</td></tr>
+      <tr><th>Rolling authenticity</th><td>{{ state.rolling_authenticity | round(4) }}</td></tr>
+      <tr><th>Rolling P(fake)</th><td>{{ state.rolling_probability_fake | round(4) }}</td></tr>
+      <tr><th>Buffer size</th><td>{{ config.buffer_size }} frames</td></tr>
+      <tr><th>HIGH_RISK threshold</th><td>&lt; {{ config.high_risk_threshold }} authenticity</td></tr>
+      <tr><th>WATCH threshold</th><td>&lt; {{ config.watch_threshold }} authenticity</td></tr>
+      <tr><th>Hysteresis</th><td>{{ config.hysteresis }}</td></tr>
+      <tr><th>Min frames for a verdict</th><td>{{ config.min_frames_for_verdict }}</td></tr>
+    </table>
+    {% if history %}
+    <h4 style="margin-top:14px;">Buffer contents (oldest &rarr; newest)</h4>
+    <table>
+      <tr><th>#</th><th>P(fake)</th><th>Authenticity</th><th>Quality OK</th></tr>
+      {% for f in history %}
+      <tr>
+        <td>{{ f.frame_index }}</td>
+        <td>{{ f.probability_fake | round(3) }}</td>
+        <td>{{ f.authenticity | round(3) }}</td>
+        <td>{{ "yes" if f.quality_ok else "no (down-weighted)" }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+  </details>
 </div>
 {% endif %}
 {% endblock %}

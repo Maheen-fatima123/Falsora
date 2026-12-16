@@ -2,41 +2,89 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>{% block title %}Falsora AI Demo{% endblock %}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Falsora{% endblock %}</title>
+  <link rel="preconnect" href="https://api.fontshare.com">
   <style>
-    body { font-family: -apple-system, Segoe UI, Arial, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #1a1a1a; }
-    header { margin-bottom: 24px; }
-    header h1 { margin-bottom: 4px; }
-    header p { color: #555; margin-top: 0; }
-    nav a { margin-right: 16px; text-decoration: none; color: #2255aa; font-weight: 600; }
-    nav a.active { color: #111; border-bottom: 2px solid #111; }
-    .banner { background: #fff6e0; border: 1px solid #e0c477; padding: 10px 14px; border-radius: 6px; font-size: 0.9em; margin-bottom: 20px; }
-    .card { border: 1px solid #ddd; border-radius: 8px; padding: 20px; margin-bottom: 20px; }
-    .error { background: #fdecea; border: 1px solid #e57373; color: #8b0000; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
-    img.result { max-width: 260px; border: 1px solid #ccc; border-radius: 6px; margin: 6px 10px 6px 0; }
+    @import url("https://api.fontshare.com/v2/css?f[]=erode@500,600,700&f[]=recia@400,500,600&display=swap");
+
+    :root {
+      --bg: #ffffff;
+      --fg: #171717;
+      --muted: #6b6b6b;
+      --border: #e7e7e7;
+      --card: #ffffff;
+      --accent: #171717;
+      --accent-fg: #ffffff;
+      --radius: 14px;
+      --ok: #1a7a3c;
+      --ok-bg: #eaf7ee;
+      --watch: #9a6b00;
+      --watch-bg: #fff6e0;
+      --high_risk: #b42318;
+      --high_risk-bg: #fdecea;
+      --insufficient_data: #6b6b6b;
+      --insufficient_data-bg: #f2f2f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Recia", -apple-system, Segoe UI, Arial, sans-serif;
+      max-width: 880px; margin: 48px auto 80px; padding: 0 20px;
+      color: var(--fg); background: var(--bg); line-height: 1.5;
+    }
+    h1, h2, h3, h4 { font-family: "Erode", Georgia, serif; font-weight: 600; letter-spacing: -0.01em; }
+    header { margin-bottom: 28px; }
+    header h1 { margin-bottom: 6px; font-size: 1.7rem; }
+    header p { color: var(--muted); margin-top: 0; font-size: 0.95rem; }
+    nav { display: flex; gap: 4px; margin-top: 18px; border-bottom: 1px solid var(--border); padding-bottom: 0; }
+    nav a {
+      text-decoration: none; color: var(--muted); font-weight: 500; font-size: 0.92rem;
+      padding: 8px 14px; border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent;
+    }
+    nav a.active { color: var(--fg); border-bottom: 2px solid var(--fg); font-weight: 600; }
+    nav a:hover { color: var(--fg); }
+    .banner { background: var(--watch-bg); border: 1px solid #e0c477; padding: 10px 14px; border-radius: 10px; font-size: 0.9em; margin-bottom: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px 24px; margin-bottom: 20px; }
+    .error { background: var(--high_risk-bg); border: 1px solid #f1a9a0; color: var(--high_risk); padding: 10px 14px; border-radius: 10px; margin-bottom: 16px; font-size: 0.92em; }
+    img.result { max-width: 260px; border: 1px solid var(--border); border-radius: 10px; margin: 6px 10px 6px 0; }
     .imgs { display: flex; flex-wrap: wrap; }
     .imgs figure { margin: 0 16px 16px 0; text-align: center; }
-    figcaption { font-size: 0.85em; color: #555; margin-top: 4px; }
-    table { border-collapse: collapse; margin-top: 10px; }
-    td, th { border: 1px solid #ddd; padding: 6px 12px; text-align: left; font-size: 0.9em; }
+    figcaption { font-size: 0.85em; color: var(--muted); margin-top: 4px; }
+    table { border-collapse: collapse; margin-top: 10px; width: 100%; }
+    td, th { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; font-size: 0.88em; }
+    th { color: var(--muted); font-weight: 500; }
     input[type=file] { margin: 10px 0; }
-    button { background: #222; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-size: 0.95em; }
-    button:hover { background: #444; }
-    .state-ok { color: #1a7a1a; font-weight: bold; }
-    .state-watch { color: #b8860b; font-weight: bold; }
-    .state-high_risk { color: #b00020; font-weight: bold; }
-    .state-insufficient_data { color: #888; font-weight: bold; }
+    button {
+      background: var(--accent); color: var(--accent-fg); border: none;
+      padding: 10px 20px; border-radius: 10px; cursor: pointer; font-size: 0.95em; font-weight: 500;
+      font-family: inherit;
+    }
+    button:hover { opacity: 0.85; }
+    button:disabled { background: #d4d4d4; color: #8a8a8a; cursor: not-allowed; }
+    code { background: #f4f4f4; padding: 1px 6px; border-radius: 5px; font-size: 0.9em; }
+    details.tech { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+    details.tech summary { cursor: pointer; color: var(--muted); font-size: 0.88em; font-weight: 500; }
+    details.tech summary:hover { color: var(--fg); }
+    .state-ok { color: var(--ok); font-weight: bold; }
+    .state-watch { color: var(--watch); font-weight: bold; }
+    .state-high_risk { color: var(--high_risk); font-weight: bold; }
+    .state-insufficient_data { color: var(--insufficient_data); font-weight: bold; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; font-weight: 600;
+      padding: 8px 18px; border-radius: 999px; font-size: 1.05rem;
+    }
+    .pill .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
   </style>
 </head>
 <body>
   <header>
-    <h1>Falsora — AI Engine Demo</h1>
-    <p>Internal tool to show what's built so far. Not the real product UI (that's module 6.9, Ujala's).</p>
+    <h1>Falsora — AI Engine Preview</h1>
+    <p>A working preview of the detection engine built so far.</p>
     <nav>
       <a href="/" class="{{ 'active' if active=='home' }}">Overview</a>
       <a href="/face" class="{{ 'active' if active=='face' }}">Face Detection</a>
       <a href="/tampering" class="{{ 'active' if active=='tampering' }}">Tampering Signals</a>
-      <a href="/rolling" class="{{ 'active' if active=='rolling' }}">Live Rolling Score</a>
+      <a href="/rolling" class="{{ 'active' if active=='rolling' }}">Live Stream Check</a>
     </nav>
   </header>
   {% block content %}{% endblock %}

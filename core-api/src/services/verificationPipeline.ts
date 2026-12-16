@@ -27,7 +27,7 @@ import { notifyAdmins, notifyCaseEvent } from "../utils/notify";
 import { analyzeSourceIntegrity } from "../utils/sourceIntegrity";
 import { verdictConfidence, verdictFromRisk } from "../utils/verdicts";
 import { analyzeForgery, type ForgeryAnalysis } from "./aiEngine";
-import { decideCase, getTrustScore } from "./decisionEngine";
+import { decideCase, getTrustScore, MIN_RELIABLE_DIMENSION } from "./decisionEngine";
 
 export const PIPELINE_STAGES = [
   "UPLOAD",
@@ -295,17 +295,63 @@ async function loadInputs(job: Job) {
   const fingerprintKind: "exact" | "near" | null =
     earlier.length === 0 ? null : earlier.some((e) => e.sha256 === fp?.sha256) ? "exact" : "near";
 
+  // "WxH" string set at upload time (6.2). Malformed/absent -> not flagged;
+  // this is an informational caveat, not something to fail the job over.
+  const dims = mediaRef.resolution?.match(/^(\d+)x(\d+)$/);
+  const lowQuality = dims
+    ? Math.min(Number(dims[1]), Number(dims[2])) < MIN_RELIABLE_DIMENSION
+    : false;
+
   return {
     buffer: fs.readFileSync(file),
     fileName: path.basename(file),
     exifFlags,
     integrityScore: mediaRef.sourceMetadata?.integrityScore ?? null,
     fingerprintKind,
+    lowQuality,
     accessMode: accessModeForAuthorRole(job.caseRef.author?.role?.name),
   };
 }
 
-/** The most suspicious branch decides both the score and its label (issue #19). */
+// Reliability weight per branch, taken from each model's own measured test
+// metric in README_AI.md/MODEL_CARD.md (M3: deepfake test video_auc=0.987;
+// M4: tampering test image_auc=0.878; AI_GENERATED uses a third-party
+// pretrained checkpoint with no in-repo benchmark, so it is weighted like
+// the other auxiliary branch rather than the primary one). A noisier branch
+// can still push the score up or down, but it can no longer single-handedly
+// override a confident, more reliable branch the way a raw max did.
+const BRANCH_WEIGHT: Record<string, number> = {
+  DEEPFAKE: 0.6,
+  TAMPERING: 0.3,
+  AI_GENERATED: 0.3,
+};
+
+// A branch scoring at/above this is a "loud alarm": strong, specific evidence
+// of its own manipulation type (e.g. a fully AI-generated image has no face
+// to swap and nothing spliced in, so DEEPFAKE/TAMPERING legitimately read
+// near-zero — that's not corroborating "clean", it's just the wrong detector
+// for this forgery type). Averaging such a case dilutes a correct, confident
+// catch into a false "looks fine". Below this threshold a high-ish single
+// branch is still treated as ordinary noise and left to the weighted average.
+const ALARM_THRESHOLD = 0.7;
+
+/**
+ * Fuses whichever branches ran into one score, weighted by each branch's own
+ * measured reliability (see BRANCH_WEIGHT) instead of blindly taking
+ * whichever branch happened to score highest ("most suspicious wins",
+ * issue #19) — that let a single weaker branch's false positive override a
+ * stronger branch's correct, confident "clean" verdict. `manipulationType`
+ * still reports the single most suspicious branch, for display/explanation
+ * only; it no longer decides the score by itself.
+ *
+ * On top of the weighted average, a loud-alarm floor (see ALARM_THRESHOLD)
+ * stops the opposite failure: different branches target different forgery
+ * types, so two branches legitimately scoring low (wrong detector for this
+ * case) must not be allowed to average away a third branch's strong,
+ * specific catch. The floor only engages above ALARM_THRESHOLD, so it can't
+ * reopen issue #19 — a merely elevated-but-not-confident single branch still
+ * just feeds the weighted average like before.
+ */
 function readScores(analysis: ForgeryAnalysis | null) {
   const fr = analysis?.forgery_result;
   const branches: [string, number | null][] = [
@@ -313,17 +359,38 @@ function readScores(analysis: ForgeryAnalysis | null) {
     ["TAMPERING", fr?.tampering?.probability_tampered ?? null],
     ["AI_GENERATED", fr?.synthetic?.probability_synthetic ?? null],
   ];
-  let manipulationType: string | null = null;
-  let score = 0.5; // cautious default without AI evidence
-  for (const [label, value] of branches) {
-    // Ties keep the earlier branch
-    if (value !== null && (manipulationType === null || value > score)) {
-      manipulationType = label;
-      score = value;
-    }
+  const present = branches.filter(
+    (b): b is [string, number] => b[1] !== null
+  );
+  if (present.length === 0) {
+    // No branch scored — same as having no AI evidence.
+    return { score: 0.5, manipulationType: null, available: false };
   }
-  // A reply in which no branch scored is the same as having no AI evidence
-  return { score, manipulationType, available: manipulationType !== null };
+
+  const [firstLabel, firstValue] = present[0]!;
+  let manipulationType = firstLabel;
+  let maxValue = firstValue;
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (const [label, value] of present) {
+    if (value > maxValue) {
+      manipulationType = label;
+      maxValue = value;
+    }
+    const weight = BRANCH_WEIGHT[label] ?? 0.3;
+    weightedSum += value * weight;
+    weightTotal += weight;
+  }
+  let score = weightedSum / weightTotal;
+
+  // Loud-alarm floor: a confident single branch can raise the fused score,
+  // never lower it — it only protects against dilution, it never overrides
+  // a higher weighted score from multiple agreeing branches.
+  if (maxValue >= ALARM_THRESHOLD && score < maxValue) {
+    score = maxValue;
+  }
+
+  return { score, manipulationType, available: true };
 }
 
 async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise<void> {
@@ -351,8 +418,9 @@ async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise
   const { status, riskLevel, ruleTrace } = decideCase(trust, {
     priorEvidence: input.fingerprintKind !== null,
     aiAvailable: scores.available,
+    lowQuality: input.lowQuality,
   });
-  const finalVerdict = verdictFromRisk(riskLevel, status);
+  const finalVerdict = verdictFromRisk(riskLevel, status, scores.score);
 
   const elaUrl = publishEvidenceFile(analysis?.ela_path, "ela", caseId);
   const published = publishExplanationArtifacts(analysis?.explanation ?? null, caseId);

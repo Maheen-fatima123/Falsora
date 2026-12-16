@@ -44,6 +44,9 @@ async function main() {
     'users:manage',
     'analytics:read',
     'auth:activity:read',
+    'streams:start',
+    'streams:read',
+    'streams:manage',
   ] as const;
 
   const permissionIds: Record<string, string> = {};
@@ -57,8 +60,8 @@ async function main() {
   }
 
   const grants: Record<string, string[]> = {
-    [userRole.id]: ['cases:read', 'cases:write', 'cases:delete'],
-    [reviewerRole.id]: ['cases:read', 'cases:review', 'analytics:read'],
+    [userRole.id]: ['cases:read', 'cases:write', 'cases:delete', 'streams:start', 'streams:read'],
+    [reviewerRole.id]: ['cases:read', 'cases:review', 'analytics:read', 'streams:read'],
     [adminRole.id]: [...permissionDefs],
   };
 

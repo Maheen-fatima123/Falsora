@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Settings, Key, Trash2, Copy, Check, AlertTriangle, UserPlus } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
-import { Slider } from "@/components/ui/slider";
 import { toast } from "sonner";
 import { fetchApi } from "@/lib/api";
 import {
@@ -32,7 +31,8 @@ import {
 import { KeyRound } from "lucide-react";
 
 export default function SettingsPage() {
-  const [threshold, setThreshold] = React.useState([85]);
+  const [isPurging, setIsPurging] = React.useState(false);
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = React.useState(false);
   const [newAccountName, setNewAccountName] = React.useState("");
   const [newAccountEmail, setNewAccountEmail] = React.useState("");
   const [newAccountPassword, setNewAccountPassword] = React.useState("");
@@ -156,6 +156,27 @@ export default function SettingsPage() {
       toast.error(err.message || "Failed to delete account");
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  const handlePurgeCache = async () => {
+    setIsPurging(true);
+    try {
+      const res = await fetchApi("http://localhost:4000/api/cases/admin/purge-cache", {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success(data.message || "Cache purged.");
+        setPurgeConfirmOpen(false);
+      } else {
+        toast.error(data.message || "Failed to purge cache");
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Failed to purge cache");
+    } finally {
+      setIsPurging(false);
     }
   };
 
@@ -336,7 +357,7 @@ export default function SettingsPage() {
             <div>
               <CardTitle>Auth activity</CardTitle>
               <CardDescription className="text-xs text-muted-foreground mt-1">
-                Login, logout, register, and password events (module 6.1).
+                Login, logout, register, and password events.
               </CardDescription>
             </div>
             <Button
@@ -393,35 +414,6 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
-        <Card className="bg-background/60 backdrop-blur border-border/50">
-          <CardHeader>
-            <CardTitle>Detection Thresholds</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4 border-t border-border/50 pt-6">
-            <div className="space-y-2">
-              <div className="flex justify-between">
-                <Label>Deepfake Confidence Threshold (Auto-Flag)</Label>
-                <span className="text-sm font-medium text-primary">
-                  {Array.isArray(threshold) ? threshold[0] : threshold}%
-                </span>
-              </div>
-              <Slider 
-                min={50} 
-                max={99} 
-                step={1}
-                value={threshold} 
-                onValueChange={(val) => setThreshold(Array.isArray(val) ? val : [val])} 
-                className="w-full py-4 cursor-pointer" 
-              />
-              <p className="text-xs text-muted-foreground">Any media scoring above this will automatically generate an Alert.</p>
-            </div>
-          </CardContent>
-          <CardFooter className="justify-end border-t border-border/50 pt-4">
-            <Button variant="secondary">Reset Defaults</Button>
-            <Button className="ml-2">Apply Thresholds</Button>
-          </CardFooter>
-        </Card>
-
         <Card className="bg-background/60 backdrop-blur border-destructive/20">
           <CardHeader>
             <CardTitle className="text-destructive">Danger Zone</CardTitle>
@@ -432,7 +424,9 @@ export default function SettingsPage() {
                 <p className="font-medium text-sm">Purge Cache</p>
                 <p className="text-xs text-muted-foreground">Clears all temporary forensic analysis files.</p>
               </div>
-              <Button variant="destructive">Purge Cache</Button>
+              <Button variant="destructive" className="cursor-pointer" onClick={() => setPurgeConfirmOpen(true)}>
+                Purge Cache
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -559,6 +553,29 @@ export default function SettingsPage() {
               disabled={!!actionLoadingId}
             >
               {actionLoadingId ? "Deleting..." : "Delete Account"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Purge Cache Confirmation */}
+      <AlertDialog open={purgeConfirmOpen} onOpenChange={setPurgeConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogMedia className="bg-destructive/10 text-destructive">
+              <Trash2 className="w-6 h-6" />
+            </AlertDialogMedia>
+            <AlertDialogTitle>Purge temporary cache files?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes leftover temporary preprocessing files on the server.
+              It does not touch your original uploads, evidence images, or generated reports.
+              This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPurgeConfirmOpen(false)}>Cancel</AlertDialogCancel>
+            <Button variant="destructive" onClick={handlePurgeCache} disabled={isPurging}>
+              {isPurging ? "Purging..." : "Purge Cache"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

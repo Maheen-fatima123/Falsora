@@ -34,7 +34,7 @@ const routeTitleMap: Record<string, { title: string; subtitle: string }> = {
   },
   "/dashboard/streams": {
     title: "Live Streams",
-    subtitle: "Real-time deepfake and manipulation monitoring.",
+    subtitle: "Live face authenticity — self-check, invite link, or reviewer monitor.",
   },
   "/dashboard/alerts": {
     title: "Alerts & Notifications",
@@ -86,10 +86,16 @@ export default function DashboardLayout({
         subtitle: "Forensic analysis and deepfake inspection.",
       };
     }
-    if (pathname.startsWith("/dashboard/streams/")) {
+    if (pathname.endsWith("/quality")) {
       return {
         title: "Live Monitor",
         subtitle: "Camera and connection quality for this session.",
+      };
+    }
+    if (pathname.startsWith("/dashboard/streams/")) {
+      return {
+        title: "Live Session",
+        subtitle: "Real-time face authenticity scoring.",
       };
     }
     return {

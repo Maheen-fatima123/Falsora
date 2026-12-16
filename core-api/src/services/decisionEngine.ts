@@ -58,6 +58,10 @@ const THRESH_LOW = 0.7;
 const THRESH_MEDIUM = 0.4;
 const FORGERY_HIGH = 0.7;
 const FORGERY_MODERATE = 0.4;
+/** Shorter side, px. Below this, forgery-detection confidence is unreliable
+ * (JPEG recompression/downscaling erases the pixel-level traces ELA and the
+ * noise-residual branch look for) — purely informational, see decideCase(). */
+export const MIN_RELIABLE_DIMENSION = 500;
 
 /** [flag, factor, rule]. The worst one present decides. */
 const EXIF_FLAGS: [string, number, string][] = [
@@ -220,7 +224,7 @@ export function calculateRollingTrustLocal(frameScores: number[]): RollingTrustR
  */
 export function decideCase(
   result: TrustScoreResult,
-  context: { priorEvidence: boolean; aiAvailable: boolean }
+  context: { priorEvidence: boolean; aiAvailable: boolean; lowQuality?: boolean }
 ): { status: "Flagged" | "Verified"; riskLevel: string; ruleTrace: Record<string, unknown> } {
   const trace = result.rule_trace ?? {};
   const rules = Array.isArray(trace.rules_fired) ? [...(trace.rules_fired as string[])] : [];
@@ -235,6 +239,13 @@ export function decideCase(
     // Without AI evidence the case can be neither cleared nor called manipulated
     riskLevel = "Medium";
     rules.push("override_ai_unavailable");
+  }
+  // Informational only — does not change riskLevel/trust/status. Low-resolution
+  // or heavily recompressed images erase the pixel-level traces the tampering
+  // and ELA signals rely on, so a confident "clean" result deserves a caveat
+  // even though the score itself is unaffected.
+  if (context.lowQuality) {
+    rules.push("low_quality_image_caveat");
   }
 
   const status = isElevatedRisk(riskLevel) ? "Flagged" : "Verified";

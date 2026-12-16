@@ -35,6 +35,18 @@ import {
   Focus,
 } from "lucide-react";
 
+/** Human-readable labels for the raw FinalVerdict enum from the decision
+ * engine (core-api/src/utils/verdicts.ts) — SUSPICIOUS/INCONCLUSIVE both mean
+ * "AI evidence wasn't conclusive enough to auto-clear or auto-flag", but
+ * SUSPICIOUS carries real moderate-or-higher AI evidence and should read as
+ * a stronger signal than a true toss-up. */
+const VERDICT_LABELS: Record<string, string> = {
+  GENUINE: "Genuine",
+  MANIPULATED: "Manipulated",
+  SUSPICIOUS: "Suspicious — Review Recommended",
+  INCONCLUSIVE: "Inconclusive",
+};
+
 /** Renders one AI Detection Breakdown row from a real 0.0-1.0 model score
  * (or an N/A state when no signal exists for that branch). */
 const PIPELINE_STEPS = [
@@ -90,6 +102,10 @@ export default function CaseDetailPage() {
   const [awaitingResults, setAwaitingResults] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [activeViewMode, setActiveViewMode] = useState<"rgb" | "ela" | "bbox" | "gradcam" | "heatmap">("rgb");
+  const jumpToViewer = (mode: "rgb" | "ela" | "bbox" | "gradcam" | "heatmap") => {
+    setActiveViewMode(mode);
+    document.getElementById("media-viewer")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   // Natural pixel size of the case image — the face box is in these coordinates.
   const [mediaSize, setMediaSize] = useState<{ w: number; h: number } | null>(null);
   const autoOpenedGradcam = useRef(false);
@@ -411,7 +427,8 @@ export default function CaseDetailPage() {
                   <span>
                     Verdict:{" "}
                     <span className="text-foreground font-medium font-mono">
-                      {caseDetails.latestVerdict.finalVerdict}
+                      {VERDICT_LABELS[caseDetails.latestVerdict.finalVerdict] ??
+                        caseDetails.latestVerdict.finalVerdict}
                     </span>
                     {typeof caseDetails.latestVerdict.confidence === "number" && (
                       <> ({Math.round(caseDetails.latestVerdict.confidence * 100)}%)</>
@@ -539,7 +556,7 @@ export default function CaseDetailPage() {
         
         {/* Left Column: Media Inspector (2 Cols) */}
         <div className="lg:col-span-2 flex flex-col gap-4">
-          <Card className="bg-background/60 backdrop-blur border-border/50 overflow-hidden p-0 py-0 gap-0">
+          <Card id="media-viewer" className="bg-background/60 backdrop-blur border-border/50 overflow-hidden p-0 py-0 gap-0">
             {/* Viewport Control Bar — wrap so icons/labels never clip */}
             <div className="flex flex-col gap-2 px-3 py-2 border-b border-border/50 bg-muted/40 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-1">
@@ -1008,7 +1025,7 @@ export default function CaseDetailPage() {
                 <Cpu className="h-4 w-4 text-primary" /> Decision Intelligence
               </CardTitle>
               <CardDescription className="text-xs">
-                Aggregated trust score · Low / Medium / High (module 6.8)
+                Aggregated trust score · Low / Medium / High
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-1 text-xs">
@@ -1066,9 +1083,33 @@ export default function CaseDetailPage() {
                   )}
                   {(caseDetails?.decision?.ruleTrace as any)?.breakdown ||
                   (caseDetails?.latestVerdict?.ruleTrace as any)?.breakdown ? (
-                    <div className="grid grid-cols-3 gap-2 pt-1">
-                      {(["forgery_factor", "exif_factor", "fingerprint_factor"] as const).map(
-                        (key) => {
+                    <div className="space-y-1 pt-1">
+                      <p className="text-[10px] text-muted-foreground">
+                        Higher % = more trustworthy on that signal (not risk).
+                      </p>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            {
+                              key: "forgery_factor",
+                              label: "Forgery trust",
+                              title:
+                                "How clean the AI forgery branches (deepfake/tampering/AI-generated) found this image. Higher = fewer signs of manipulation.",
+                            },
+                            {
+                              key: "exif_factor",
+                              label: "Metadata trust",
+                              title:
+                                "How trustworthy the file's metadata (EXIF) looks. Higher = cleaner/more consistent metadata; missing metadata lowers this but isn't proof of tampering.",
+                            },
+                            {
+                              key: "fingerprint_factor",
+                              label: "Uniqueness trust",
+                              title:
+                                "Whether this exact image is new or already exists elsewhere in the system. Higher = unique; lower = duplicate/near-duplicate of prior evidence.",
+                            },
+                          ] as const
+                        ).map(({ key, label, title }) => {
                           const bd =
                             (caseDetails?.decision?.ruleTrace as any)?.breakdown ||
                             (caseDetails?.latestVerdict?.ruleTrace as any)
@@ -1078,10 +1119,11 @@ export default function CaseDetailPage() {
                           return (
                             <div
                               key={key}
-                              className="rounded border border-border/40 p-1.5 text-center"
+                              title={title}
+                              className="rounded border border-border/40 p-1.5 text-center cursor-help"
                             >
-                              <div className="text-[9px] text-muted-foreground uppercase">
-                                {key.replace("_factor", "")}
+                              <div className="text-[9px] text-muted-foreground">
+                                {label}
                               </div>
                               <div className="font-mono font-semibold">
                                 {typeof v === "number"
@@ -1090,8 +1132,8 @@ export default function CaseDetailPage() {
                               </div>
                             </div>
                           );
-                        }
-                      )}
+                        })}
+                      </div>
                     </div>
                   ) : null}
                 </>
@@ -1106,7 +1148,7 @@ export default function CaseDetailPage() {
                 <Scan className="h-4 w-4 text-sky-500" /> Verification Pipeline
               </CardTitle>
               <CardDescription className="text-xs">
-                Orchestrated stages · Upload → AI → Trust (module 6.9)
+                Orchestrated stages · Upload → AI → Trust
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-1 text-xs">
@@ -1210,7 +1252,7 @@ export default function CaseDetailPage() {
                 <Layers className="h-4 w-4 text-amber-500" /> AI Interpretability
               </CardTitle>
               <CardDescription className="text-xs">
-                Grad-CAM evidence for the deepfake branch (module 6.7)
+                Grad-CAM evidence for the deepfake branch
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-1 text-xs">
@@ -1244,7 +1286,7 @@ export default function CaseDetailPage() {
                       size="sm"
                       variant="outline"
                       className="h-7 text-xs gap-1"
-                      onClick={() => setActiveViewMode("gradcam")}
+                      onClick={() => jumpToViewer("gradcam")}
                     >
                       Show overlay
                     </Button>
@@ -1253,7 +1295,7 @@ export default function CaseDetailPage() {
                         size="sm"
                         variant="outline"
                         className="h-7 text-xs gap-1"
-                        onClick={() => setActiveViewMode("heatmap")}
+                        onClick={() => jumpToViewer("heatmap")}
                       >
                         Raw heatmap
                       </Button>
@@ -1262,7 +1304,7 @@ export default function CaseDetailPage() {
                       size="sm"
                       variant="ghost"
                       className="h-7 text-xs"
-                      onClick={() => setActiveViewMode("rgb")}
+                      onClick={() => jumpToViewer("rgb")}
                     >
                       Original
                     </Button>

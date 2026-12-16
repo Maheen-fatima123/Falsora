@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Upload, FileImage, CheckCircle2, Loader2, AlertCircle, Info } from "lucide-react";
 import { toast } from "sonner";
+import { getCsrfToken } from "@/lib/api";
 
 interface NewCaseModalProps {
   isOpen: boolean;
@@ -87,6 +88,7 @@ export function NewCaseModal({
       let res = await fetch("http://localhost:4000/api/cases/upload", {
         method: "POST",
         credentials: "include",
+        headers: { "x-csrf-token": getCsrfToken() || "" },
         body: formData,
       });
 
@@ -99,6 +101,7 @@ export function NewCaseModal({
           res = await fetch("http://localhost:4000/api/cases/upload", {
             method: "POST",
             credentials: "include",
+            headers: { "x-csrf-token": getCsrfToken() || "" },
             body: formData,
           });
         }
@@ -234,7 +237,7 @@ export function NewCaseModal({
                   </div>
                   <p className="text-sm font-medium">Drag & drop an image here</p>
                   <p className="text-xs text-muted-foreground">
-                    PNG, JPG, JPEG, WEBP · Max 15MB
+                    PNG, JPG, JPEG, WEBP · Max 10MB
                   </p>
                 </div>
               )}

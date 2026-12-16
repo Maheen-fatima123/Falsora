@@ -11,6 +11,9 @@ import {
   Users,
   Bell,
   Radio,
+  KeyRound,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import {
   Sidebar,
@@ -25,6 +28,18 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { toast } from "sonner";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { FalsoraLogo } from "@/components/brand/logo";
@@ -52,6 +67,13 @@ export function AppSidebar() {
     role: string;
   } | null>(null);
 
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [changePwError, setChangePwError] = useState("");
+  const [changePwBusy, setChangePwBusy] = useState(false);
+
   useEffect(() => {
     const stored = readStoredUser();
     if (stored) {
@@ -68,6 +90,45 @@ export function AppSidebar() {
       });
     }
   }, []);
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setChangePwError("");
+
+    if (newPassword !== confirmNewPassword) {
+      setChangePwError("New passwords do not match");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setChangePwError("New password must be at least 8 characters");
+      return;
+    }
+    if (!/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      setChangePwError("New password must contain at least one letter and one number");
+      return;
+    }
+
+    setChangePwBusy(true);
+    try {
+      const res = await fetchApi("http://localhost:4000/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to change password");
+      }
+      toast.success("Password changed successfully");
+      setChangePwOpen(false);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+    } catch (err: any) {
+      setChangePwError(err.message || "Failed to change password");
+    } finally {
+      setChangePwBusy(false);
+    }
+  };
 
   const handleLogout = async () => {
     try {
@@ -141,7 +202,20 @@ export function AppSidebar() {
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter className="border-t border-sidebar-border p-4">
+      <SidebarFooter className="border-t border-sidebar-border p-4 gap-1">
+        <SidebarMenuButton
+          onClick={() => {
+            setChangePwError("");
+            setCurrentPassword("");
+            setNewPassword("");
+            setConfirmNewPassword("");
+            setChangePwOpen(true);
+          }}
+          className="h-10 w-full cursor-pointer rounded-xl px-3 text-sidebar-foreground/80 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          <KeyRound className="h-4 w-4" />
+          <span>Change Password</span>
+        </SidebarMenuButton>
         <SidebarMenuButton
           onClick={handleLogout}
           className="h-10 w-full cursor-pointer rounded-xl px-3 text-red-300 transition-colors hover:bg-red-500/15 hover:text-red-200"
@@ -150,6 +224,82 @@ export function AppSidebar() {
           <span>Sign Out</span>
         </SidebarMenuButton>
       </SidebarFooter>
+
+      <Dialog open={changePwOpen} onOpenChange={setChangePwOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Change password</DialogTitle>
+            <DialogDescription>
+              Update the password for your own account.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleChangePassword} className="space-y-4">
+            {changePwError && (
+              <div className="flex items-center gap-2 p-3 text-sm text-destructive bg-destructive/10 border border-destructive/30 rounded-md">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {changePwError}
+              </div>
+            )}
+            <div className="space-y-2">
+              <Label htmlFor="current-password">Current password</Label>
+              <Input
+                id="current-password"
+                type="password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                disabled={changePwBusy}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="new-password">New password</Label>
+              <Input
+                id="new-password"
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                disabled={changePwBusy}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                8+ characters, at least one letter and one number.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="confirm-new-password">Confirm new password</Label>
+              <Input
+                id="confirm-new-password"
+                type="password"
+                required
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                disabled={changePwBusy}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setChangePwOpen(false)}
+                disabled={changePwBusy}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={changePwBusy}>
+                {changePwBusy ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Saving…
+                  </>
+                ) : (
+                  "Change password"
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </Sidebar>
   );
 }
