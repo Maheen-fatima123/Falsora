@@ -48,6 +48,25 @@ def _weighted_mean_authenticity(frames: tuple[FrameScore, ...], config: LiveConf
     return sum(f.authenticity * w for f, w in zip(frames, weights, strict=True)) / total_weight
 
 
+def _weighted_mean_synthetic(frames: tuple[FrameScore, ...], config: LiveConfig) -> float | None:
+    """Same weighting as authenticity above, but over only the frames that
+    actually have a ``probability_synthetic`` (face detected + branch
+    loaded) — unlike authenticity, this signal is sometimes entirely absent
+    rather than just low-confidence, so there is no safe default to fall
+    back on; ``None`` in, ``None`` out."""
+    scored = [f for f in frames if f.probability_synthetic is not None]
+    if not scored:
+        return None
+    weights = [_frame_weight(f, config) for f in scored]
+    total_weight = sum(weights)
+    if total_weight <= 0:
+        return sum(f.probability_synthetic for f in scored) / len(scored)  # type: ignore[arg-type]
+    return (
+        sum(f.probability_synthetic * w for f, w in zip(scored, weights, strict=True))  # type: ignore[operator]
+        / total_weight
+    )
+
+
 class RollingScoreEngine:
     """Stateful rolling-score tracker for exactly one live session.
 
@@ -75,6 +94,7 @@ class RollingScoreEngine:
         frames = tuple(bf.score for bf in buffered)
 
         rolling_authenticity = _weighted_mean_authenticity(frames, self.config)
+        rolling_synthetic = _weighted_mean_synthetic(frames, self.config)
 
         if len(frames) < self.config.min_frames_for_verdict:
             state = LiveRiskState.INSUFFICIENT_DATA
@@ -92,6 +112,7 @@ class RollingScoreEngine:
         return RollingScoreState(
             session_id=self.session_id,
             rolling_authenticity=rolling_authenticity,
+            rolling_synthetic=rolling_synthetic,
             frames_in_buffer=len(frames),
             buffer_capacity=self.buffer.capacity,
             frames_processed_total=self.buffer.total_processed,

@@ -61,16 +61,29 @@ function DetectionMeter({
   label,
   score,
   naLabel = "N/A",
+  // Only set this for branches with no validated in-repo benchmark (today:
+  // the synthetic/"fully AI-generated" branch, a third-party checkpoint with
+  // a confirmed real-world false-positive on genuine photos). A mid-range
+  // score from an unvalidated model isn't a confident "Medium Risk" call —
+  // it's a toss-up, so it's shown as "Not Sure" instead of forcing a
+  // Low/Medium/High label the model can't actually back up.
+  inconclusiveBand,
 }: {
   label: string;
   score: number | null | undefined;
   naLabel?: string;
+  inconclusiveBand?: [number, number];
 }) {
   const hasScore = typeof score === "number" && Number.isFinite(score);
   const pct = hasScore ? Math.round(score * 1000) / 10 : 0;
 
+  const inInconclusiveBand =
+    hasScore && inconclusiveBand != null && score >= inconclusiveBand[0] && score <= inconclusiveBand[1];
+
   const risk = !hasScore
     ? { label: naLabel, color: "text-muted-foreground", bar: "bg-muted-foreground" }
+    : inInconclusiveBand
+    ? { label: "Not Sure", color: "text-sky-500", bar: "bg-sky-500" }
     : pct >= 70
     ? { label: "High Risk", color: "text-red-500", bar: "bg-red-500" }
     : pct >= 40
@@ -1003,10 +1016,14 @@ export default function CaseDetailPage() {
                     score={caseDetails?.forgery?.tamperingScore}
                   />
 
-                  {/* Fully AI-generated face — synthetic-face branch from ai-engine */}
+                  {/* Fully AI-generated face — synthetic-face branch from ai-engine.
+                      No in-repo benchmark for this checkpoint (see MODEL_CARD.md) and
+                      a confirmed false positive on real photos, so a mid-range score
+                      reads as "Not Sure" rather than a confident risk band. */}
                   <DetectionMeter
                     label="Fully AI-Generated Face"
                     score={caseDetails?.forgery?.syntheticScore}
+                    inconclusiveBand={[0.35, 0.65]}
                     naLabel={
                       caseDetails?.forgery?.faceDetected === false
                         ? "N/A (no face detected)"

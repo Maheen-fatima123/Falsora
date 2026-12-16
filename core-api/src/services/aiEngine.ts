@@ -79,7 +79,15 @@ export async function analyzeForgery(
   filename: string,
   mimeType: string,
   caseId?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /**
+   * Untouched original upload bytes, pre-dating core-api's own JPEG
+   * re-encode. Used only for the ELA evidence map, which needs the image's
+   * real compression history (see falsora_ai/engine_66/tampering/ela.py) —
+   * without it, the engine falls back to `fileBuffer` (the re-encoded copy),
+   * which produces a near-black ELA map for most images.
+   */
+  originalBuffer?: Buffer | null
 ): Promise<ForgeryAnalysisOutcome> {
   try {
     const form = new FormData();
@@ -88,6 +96,13 @@ export async function analyzeForgery(
       new Blob([new Uint8Array(fileBuffer)], { type: mimeType || "image/png" }),
       filename
     );
+    if (originalBuffer) {
+      form.append(
+        "original_file",
+        new Blob([new Uint8Array(originalBuffer)]),
+        `original-${filename}`
+      );
+    }
     if (caseId) form.append("case_id", caseId);
     form.append("explain", "true");
 

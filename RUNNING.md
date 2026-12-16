@@ -42,7 +42,7 @@ Without the weight files, ai-engine still starts but `/health` shows
 `models_loaded` false and analyze endpoints return `503`.
 
 - **Internet on the first ai-engine start** — the synthetic-face model
-  (`dima806/deepfake_vs_real_image_detection`, ~350 MB) is **not** a file
+  (`Organika/sdxl-detector`, ~350 MB) is **not** a file
   you copy from Maheen. It downloads automatically from the Hugging Face Hub
   the first time ai-engine starts, and is cached in
   `C:\Users\<you>\.cache\huggingface\hub` (Windows) or

@@ -295,8 +295,7 @@ class TamperingSignal(_Base):
 
 class SyntheticSignal(_Base):
     """Output of branch C: fully-synthetic (GAN/diffusion-generated) face
-    detection, via the ``dima806/deepfake_vs_real_image_detection`` ViT
-    classifier.
+    detection, via the ``Organika/sdxl-detector`` Swin classifier.
 
     Neither ``DeepfakeSignal`` (face-swap) nor ``TamperingSignal``
     (splicing/copy-move) covers a face that was never a real photo at all.
@@ -310,7 +309,7 @@ class SyntheticSignal(_Base):
     probability_synthetic: float = Field(
         ..., ge=0.0, le=1.0, description="P(face is fully AI-generated, e.g. StyleGAN/diffusion)."
     )
-    model_name: str = Field(default="dima806/deepfake_vs_real_image_detection")
+    model_name: str = Field(default="Organika/sdxl-detector")
     model_version: str = Field(default="unversioned")
     external_model: bool = Field(
         default=True,
@@ -351,7 +350,7 @@ class ForgeryResult(_Base):
     )
     synthetic: SyntheticSignal | None = Field(
         default=None,
-        description="Branch C (dima806/deepfake_vs_real_image_detection). None "
+        description="Branch C (Organika/sdxl-detector). None "
         "when no face was detected or the model could not be loaded.",
     )
 
@@ -438,6 +437,23 @@ class FrameScore(_Base):
     session_id: str = Field(..., description="Live session UUID from module 6.13.")
     frame_index: int = Field(..., ge=0, description="Monotonic index within session.")
     probability_fake: float = Field(..., ge=0.0, le=1.0)
+    probability_synthetic: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "P(frame is a fully AI-generated/synthetic face), from the same "
+            "third-party checkpoint as the static path's SyntheticSignal "
+            "(engine_66/synthetic/model.py). None when no face was detected "
+            "or the branch isn't loaded on this process — never a guessed "
+            "0.0/0.5. Unlike probability_fake, this has no in-repo benchmark "
+            "(see MODEL_CARD.md) and a confirmed real-world false-positive on "
+            "genuine photos, so it never drives risk_state/alert_triggered in "
+            "RollingScoreState — same reasoning as the static path's "
+            "ALARM_ELIGIBLE_BRANCHES restriction in core-api's "
+            "verificationPipeline.ts."
+        ),
+    )
 
     captured_at: datetime = Field(default_factory=_utcnow)
     latency_ms: float = Field(default=0.0, ge=0.0)
@@ -470,6 +486,17 @@ class RollingScoreState(_Base):
     session_id: str
     rolling_authenticity: float = Field(
         ..., ge=0.0, le=1.0, description="Mean authenticity across the buffer."
+    )
+    rolling_synthetic: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Mean probability_synthetic across buffered frames that have a "
+            "value (face detected + branch loaded). None when no buffered "
+            "frame has one. Display-only — see FrameScore.probability_synthetic "
+            "for why this never affects risk_state/alert_triggered."
+        ),
     )
     frames_in_buffer: int = Field(..., ge=0)
     buffer_capacity: int = Field(..., gt=0)

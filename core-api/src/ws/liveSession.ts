@@ -13,9 +13,18 @@
 import type { Server as HttpServer, IncomingMessage } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import jwt from "jsonwebtoken";
+import fs from "fs";
+import path from "path";
 import { prisma } from "../db";
 import { clearLiveSession, scoreLiveFrame } from "../services/liveFrame";
 import { notifyCaseEvent } from "../utils/notify";
+
+/**
+ * Directory for recorded session frames, only written to when a session's
+ * recordEnabled flag is true (opt-in at session creation — see routes/streams.ts).
+ * Served statically at /uploads by index.ts.
+ */
+const RECORDINGS_DIR = path.join(process.cwd(), "uploads", "stream-frames");
 
 const JWT_SECRET = process.env.JWT_SECRET || "super-secret-key-change-in-prod";
 
@@ -26,6 +35,8 @@ interface LiveClient {
   sessionId: string;
   role: ClientRole;
   userId?: string;
+  /** Snapshotted at connect time — see routes/streams.ts for how it's set. */
+  recordEnabled: boolean;
 }
 
 interface JwtPayload {
@@ -73,6 +84,7 @@ async function authorizeUpgrade(req: IncomingMessage): Promise<{
   sessionId: string;
   role: ClientRole;
   userId?: string;
+  recordEnabled: boolean;
 } | null> {
   const params = parseQuery(req.url || "");
   const sessionId = params.get("sessionId");
@@ -89,7 +101,7 @@ async function authorizeUpgrade(req: IncomingMessage): Promise<{
   const invite = params.get("invite");
   if (invite) {
     if (!session.inviteToken || invite !== session.inviteToken) return null;
-    return { sessionId, role: "publisher" };
+    return { sessionId, role: "publisher", recordEnabled: session.recordEnabled };
   }
 
   const token = params.get("token");
@@ -111,11 +123,17 @@ async function authorizeUpgrade(req: IncomingMessage): Promise<{
       sessionId,
       role: wantPublish ? "publisher" : "observer",
       userId: decoded.userId,
+      recordEnabled: session.recordEnabled,
     };
   }
   if (decoded.role === "Reviewer") {
     // Reviewers observe only (no camera publish).
-    return { sessionId, role: "observer", userId: decoded.userId };
+    return {
+      sessionId,
+      role: "observer",
+      userId: decoded.userId,
+      recordEnabled: session.recordEnabled,
+    };
   }
   return null;
 }
@@ -173,14 +191,31 @@ async function handleFrame(
 
   const { frame_score: frame, rolling } = result;
 
-  // Persist lightly (every frame score + rolling snapshot)
+  // Persist lightly (every frame score + rolling snapshot). The raw JPEG is
+  // only written to disk when the session opted in to recording at creation
+  // (recordEnabled) — otherwise nothing beyond these numeric scores is kept.
+  let imagePath: string | null = null;
+  if (client.recordEnabled) {
+    try {
+      const dir = path.join(RECORDINGS_DIR, client.sessionId);
+      fs.mkdirSync(dir, { recursive: true });
+      const filename = `${frame.frame_index}-${Date.now()}.jpg`;
+      fs.writeFileSync(path.join(dir, filename), Buffer.from(b64, "base64"));
+      imagePath = `/uploads/stream-frames/${client.sessionId}/${filename}`;
+    } catch (err) {
+      console.warn("Failed to persist recorded frame image:", err);
+    }
+  }
+
   try {
     await prisma.streamFrame.create({
       data: {
         sessionId: client.sessionId,
         frameTs: frame.frame_index,
         forgeryScore: frame.probability_fake,
+        syntheticScore: frame.probability_synthetic,
         bufferIndex: rolling.frames_in_buffer,
+        imagePath,
       },
     });
     await prisma.rollingScore.create({
@@ -189,6 +224,7 @@ async function handleFrame(
         windowStart: Math.max(0, frame.frame_index - rolling.frames_in_buffer + 1),
         windowEnd: frame.frame_index,
         avgScore: rolling.rolling_authenticity,
+        avgSynthetic: rolling.rolling_synthetic,
         flagged: rolling.risk_state === "high_risk",
       },
     });
@@ -201,6 +237,11 @@ async function handleFrame(
     frameIndex: frame.frame_index,
     authenticity: frame.authenticity,
     probabilityFake: frame.probability_fake,
+    // Fully-AI-generated-face branch — unvalidated, display-only (see
+    // liveFrame.ts). null until a face has been seen or if the branch
+    // isn't loaded on the ai-engine process.
+    probabilitySynthetic: frame.probability_synthetic,
+    rollingSynthetic: rolling.rolling_synthetic,
     faceDetected: frame.face_detected,
     latencyMs: frame.latency_ms,
     rollingAuthenticity: rolling.rolling_authenticity,
@@ -291,6 +332,7 @@ export function attachLiveWebSocket(server: HttpServer): WebSocketServer {
         sessionId: auth.sessionId,
         role: auth.role,
         userId: auth.userId,
+        recordEnabled: auth.recordEnabled,
       };
       addClient(client);
       ws.send(

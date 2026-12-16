@@ -12,7 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Camera, Loader2, Link2, User } from "lucide-react";
+import { Camera, Loader2, Link2, User, Video } from "lucide-react";
 import { fetchApi } from "@/lib/api";
 
 interface AddStreamModalProps {
@@ -24,6 +24,7 @@ interface AddStreamModalProps {
 export function AddStreamModal({ isOpen, onClose, onStreamCreated }: AddStreamModalProps) {
   const [title, setTitle] = useState("");
   const [mode, setMode] = useState<"self" | "invite">("self");
+  const [record, setRecord] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -36,7 +37,7 @@ export function AddStreamModal({ isOpen, onClose, onStreamCreated }: AddStreamMo
       const res = await fetchApi("http://localhost:4000/api/streams", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, mode }),
+        body: JSON.stringify({ title, mode, record }),
       });
 
       const data = await res.json();
@@ -56,6 +57,7 @@ export function AddStreamModal({ isOpen, onClose, onStreamCreated }: AddStreamMo
   const resetAndClose = () => {
     setTitle("");
     setMode("self");
+    setRecord(false);
     setErrorMsg("");
     onClose();
   };
@@ -131,6 +133,29 @@ export function AddStreamModal({ isOpen, onClose, onStreamCreated }: AddStreamMo
                 </button>
               </div>
             </div>
+
+            <label
+              htmlFor="record-session"
+              className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border/60 p-3 text-xs hover:bg-muted/40"
+            >
+              <input
+                id="record-session"
+                type="checkbox"
+                checked={record}
+                onChange={(e) => setRecord(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-primary"
+              />
+              <span>
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Video className="h-3.5 w-3.5" /> Record this session
+                </span>
+                <span className="mt-0.5 block text-muted-foreground">
+                  Saves the captured frames as evidence on the case, viewable
+                  later like other case media. If left off, only the
+                  numeric authenticity scores are kept — no images or video.
+                </span>
+              </span>
+            </label>
           </form>
         </div>
 

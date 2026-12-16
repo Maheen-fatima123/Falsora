@@ -343,6 +343,11 @@ model StreamSession {
   status      String // ACTIVE, ENDED, FLAGGED, ERROR
   startedAt   DateTime  @default(now()) @map("started_at")
   endedAt     DateTime? @map("ended_at")
+  /// Opt-in, set at session creation. When true, handleFrame() in
+  /// liveSession.ts persists each captured JPEG to disk and records its
+  /// path on StreamFrame.imagePath. When false (default), only the numeric
+  /// scores are stored — no image/video evidence is ever written.
+  recordEnabled Boolean @default(false) @map("record_enabled")
 
   caseRef           Case                 @relation(fields: [caseId], references: [id])
   frames            StreamFrame[]
@@ -353,11 +358,21 @@ model StreamSession {
 }
 
 model StreamFrame {
-  id           String   @id @default(uuid())
-  sessionId    String   @map("session_id")
-  frameTs      Float    @map("frame_ts")
-  forgeryScore Float?   @map("forgery_score")
-  bufferIndex  Int?     @map("buffer_index")
+  id              String   @id @default(uuid())
+  sessionId       String   @map("session_id")
+  frameTs         Float    @map("frame_ts")
+  forgeryScore    Float?   @map("forgery_score")
+  // Fully-AI-generated-face branch, added alongside the deepfake-only live
+  // check above. No in-repo benchmark for this checkpoint and a confirmed
+  // false-positive on real photos (see core-api/src/services/liveFrame.ts) —
+  // kept separate from forgeryScore rather than blended into it so it never
+  // silently affects the validated deepfake signal already stored there.
+  syntheticScore  Float?   @map("synthetic_score")
+  bufferIndex     Int?     @map("buffer_index")
+  /// Path under /uploads (served statically by core-api) to the raw JPEG
+  /// for this frame. Only set when the session's recordEnabled is true —
+  /// see handleFrame() in ws/liveSession.ts.
+  imagePath       String?  @map("image_path")
 
   sessionRef   StreamSession @relation(fields: [sessionId], references: [id])
 
@@ -389,12 +404,17 @@ model StreamQualityLog {
 }
 
 model RollingScore {
-  id          String   @id @default(uuid())
-  sessionId   String   @map("session_id")
-  windowStart Float    @map("window_start")
-  windowEnd   Float    @map("window_end")
-  avgScore    Float    @map("avg_score")
-  flagged     Boolean  @default(false)
+  id           String   @id @default(uuid())
+  sessionId    String   @map("session_id")
+  windowStart  Float    @map("window_start")
+  windowEnd    Float    @map("window_end")
+  avgScore     Float    @map("avg_score")
+  // Rolling mean of the synthetic/"fully AI-generated" branch over this
+  // window; null when no buffered frame had a value. Never consulted for
+  // `flagged` below — same validated-branches-only policy as avgScore's
+  // High/Medium/Low banding in routes/streams.ts's /end handler.
+  avgSynthetic Float?   @map("avg_synthetic")
+  flagged      Boolean  @default(false)
 
   sessionRef  StreamSession @relation(fields: [sessionId], references: [id])
 

@@ -13,6 +13,19 @@ the PyTorch fp32 model doing the same job (see
 ``falsora_ai/optimization/benchmark.py``) — the difference between comfortably
 keeping up with a 1 fps capture rate (scope 5.1 Stage 1) and not.
 
+Also runs the synthetic/"fully AI-generated face" branch (same
+``Organika/sdxl-detector`` checkpoint as the static path's
+``engine_66/synthetic/model.py``), added 2026-12-16 so live sessions catch
+fully-generated faces, not just face-swaps — this was previously a live-path
+gap (predict_frame.py never ran it at all). Unlike the ONNX model this is a
+full HuggingFace Swin pipeline with no quantized/fast variant, so it is the
+slow part of this adapter; it only runs when a face was found (same
+precondition as the static engine) and any failure is non-fatal — see
+``_run_synthetic`` below. It does not affect FrameScore's latency_ms budget
+reasoning above, which is specifically about keeping the *deepfake* check
+under the 1 fps window; this adapter's total per-frame latency is now higher
+than that figure alone suggests.
+
 **Scope boundary — read before wiring this into a session:** this module
 produces exactly one ``FrameScore``, stateless, no memory of prior frames.
 It does **not** own the 5-frame rolling buffer, HIGH-RISK alerting, or
@@ -44,6 +57,7 @@ from falsora_ai.common.logging import get_logger
 from falsora_ai.config import Config
 from falsora_ai.contracts import EngineError, FrameScore
 from falsora_ai.data.transforms import deepfake_transforms
+from falsora_ai.engine_66.synthetic.model import SyntheticFaceDetector
 from falsora_ai.optimization.export_onnx import onnx_path
 from falsora_ai.optimization.quantize import int8_path
 
@@ -94,6 +108,17 @@ class FramePredictor:
         session: Pre-built ``onnxruntime.InferenceSession``, e.g. for tests
             against a tiny exported/quantized model. Defaults to loading the
             real INT8 model at :func:`int8_path` of :func:`onnx_path`.
+        synthetic_detector: Pre-built :class:`SyntheticFaceDetector`, e.g. to
+            inject a stub in tests or to share the one instance
+            ``StaticPredictor`` already loaded instead of doubling the ~350MB
+            checkpoint in memory. Defaults to a best-effort load the same way
+            ``ForgeryEngine._load_synthetic_detector`` does: missing
+            ``transformers`` or a failed first-run download disables just
+            this branch (``probability_synthetic`` comes back ``None`` on
+            every frame) rather than blocking live-path startup.
+        enable_synthetic: Pass ``False`` to skip loading it outright, e.g. on
+            a machine where the live path only needs to stay under the
+            deepfake-only latency budget documented above.
 
     Raises:
         FileNotFoundError: ``session`` was not supplied and no INT8 ONNX
@@ -108,12 +133,21 @@ class FramePredictor:
         cfg: Config | None = None,
         face_detector: FaceDetector | None = None,
         session: Any | None = None,
+        synthetic_detector: SyntheticFaceDetector | None = None,
+        enable_synthetic: bool = True,
     ) -> None:
         self.cfg = cfg or Config()
         self.face_detector = face_detector or MTCNNDetector(self.cfg.face, device="cpu")
 
         self.session = session or self._load_session()
         self.input_name = self.session.get_inputs()[0].name
+
+        if synthetic_detector is not None:
+            self.synthetic_detector = synthetic_detector
+        elif enable_synthetic:
+            self.synthetic_detector = self._load_synthetic_detector()
+        else:
+            self.synthetic_detector = None
         self.input_size = self.cfg.model.resolved_input_size()
         self._transform = deepfake_transforms(self.cfg, split="test")
 
@@ -129,6 +163,30 @@ class FramePredictor:
                 "`python -m falsora_ai.optimization quantize` first."
             )
         return ort.InferenceSession(str(int8), providers=["CPUExecutionProvider"])
+
+    def _load_synthetic_detector(self) -> SyntheticFaceDetector | None:
+        """Best-effort load — identical reasoning to
+        ``ForgeryEngine._load_synthetic_detector``: this is a supplementary,
+        unvalidated signal, so any load failure disables just this branch
+        rather than taking down the whole live path."""
+        try:
+            return SyntheticFaceDetector(device="cpu")
+        except Exception as exc:  # noqa: BLE001 — optional branch must never block live startup
+            logger.warning("Live synthetic-face branch disabled: %s", exc)
+            return None
+
+    def _run_synthetic(self, image: np.ndarray) -> float | None:
+        """Mirrors ``ForgeryEngine._run_synthetic``: whole frame, not the
+        tight face crop (see that method's docstring for the empirical
+        reasoning). ``None`` on a disabled branch or inference failure —
+        never raises, this is supplementary evidence only."""
+        if self.synthetic_detector is None:
+            return None
+        try:
+            return self.synthetic_detector.predict(image)
+        except Exception:  # noqa: BLE001 — supplementary signal, must not fail the frame
+            logger.exception("Live synthetic-face inference failed; omitting signal.")
+            return None
 
     def predict(
         self,
@@ -205,10 +263,16 @@ class FramePredictor:
                 context={"session_id": session_id, "frame_index": frame_index},
             )
 
+        # Best-effort, never raises — see _run_synthetic. Run after the
+        # deepfake check above so a synthetic-branch failure never costs the
+        # frame its (already-computed) deepfake score.
+        probability_synthetic = self._run_synthetic(image)
+
         return FrameScore(
             session_id=session_id,
             frame_index=frame_index,
             probability_fake=probability_fake,
+            probability_synthetic=probability_synthetic,
             face_detected=True,
             quality_ok=quality_ok,
             latency_ms=(time.perf_counter() - t0) * 1000,

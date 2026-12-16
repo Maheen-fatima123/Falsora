@@ -128,14 +128,16 @@ def _engine_error_status(err: EngineError) -> int:
 @app.get("/health")
 def health() -> dict[str, Any]:
     static = _predictors.get("static")
+    frame = _predictors.get("frame")
     return {
         "status": "ok",
         "service": "ai-engine",
         "models_loaded": {
             "static": static is not None,
-            "frame": "frame" in _predictors,
+            "frame": frame is not None,
             "synthetic": static is not None
             and static.forgery_engine.synthetic_detector is not None,
+            "frame_synthetic": frame is not None and frame.synthetic_detector is not None,
         },
     }
 
@@ -143,13 +145,23 @@ def health() -> dict[str, Any]:
 @app.post("/ai/forgery/analyze")
 async def analyze_forgery(
     file: UploadFile = File(...),
+    original_file: UploadFile | None = File(default=None),
     case_id: str | None = Form(default=None),
     explain: bool = Form(default=True),
 ) -> dict[str, Any]:
     """Static upload path (module 6.2/6.3). Accepts the raw image file
     directly (multipart) rather than a ``media_url`` — simpler and avoids
     this service needing its own credentials to fetch from core-api's
-    storage."""
+    storage.
+
+    ``original_file`` is optional and only used for the ELA evidence map:
+    core-api always re-encodes uploads to JPEG q92 before ``file`` reaches
+    here, which already erases most of the image's real compression
+    history — the exact signal ELA looks for (see
+    falsora_ai/engine_66/tampering/ela.py). Older core-api builds that don't
+    send it fall back to ``file``, same behaviour as before this field
+    existed.
+    """
     predictor: StaticPredictor = _require_predictor("static", "StaticPredictor")
     image_bytes = await file.read()
 
@@ -163,7 +175,8 @@ async def analyze_forgery(
     ela_path: str | None = None
     if explain:
         try:
-            ela_path = save_ela_evidence(predictor.cfg, result.result_id, decode_image(image_bytes))
+            ela_source = await original_file.read() if original_file is not None else image_bytes
+            ela_path = save_ela_evidence(predictor.cfg, result.result_id, decode_image(ela_source))
         except Exception:  # noqa: BLE001
             logger.exception("ELA evidence failed for result_id=%s", result.result_id)
 

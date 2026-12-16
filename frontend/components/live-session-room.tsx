@@ -14,6 +14,7 @@ import {
 } from "@/lib/liveWs";
 import { fetchApi } from "@/lib/api";
 import { stopMediaStream } from "@/lib/mediaStream";
+import { cn } from "@/lib/utils";
 
 type Props = {
   sessionId: string;
@@ -557,19 +558,25 @@ export function LiveSessionRoom({
         <Card className="border-border/50">
           <CardContent className="p-4 flex flex-col gap-3">
             <h3 className="text-sm font-semibold">Live trust readout</h3>
+            {/* One primary number: the smoothed rolling average, since that's what
+                drives the risk state/alert below. The raw latest-frame score is
+                noisy frame-to-frame, so it's shown only as small supporting text
+                here instead of as its own same-sized tile (previously "Rolling
+                authenticity" vs "Frame authenticity" looked like two competing
+                scores with no explanation — this was confusing). */}
+            <div className="rounded-md bg-muted/40 p-3">
+              <p className="text-[10px] uppercase text-muted-foreground">
+                Authenticity (smoothed average)
+              </p>
+              <p className="text-3xl font-mono font-semibold">
+                {score ? `${(score.rollingAuthenticity * 100).toFixed(0)}%` : "—"}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Latest single frame: {score ? `${(score.authenticity * 100).toFixed(0)}%` : "—"}{" "}
+                (noisy — the smoothed average above is what decides risk state)
+              </p>
+            </div>
             <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="rounded-md bg-muted/40 p-3">
-                <p className="text-[10px] uppercase text-muted-foreground">Rolling authenticity</p>
-                <p className="text-2xl font-mono font-semibold">
-                  {score ? `${(score.rollingAuthenticity * 100).toFixed(0)}%` : "—"}
-                </p>
-              </div>
-              <div className="rounded-md bg-muted/40 p-3">
-                <p className="text-[10px] uppercase text-muted-foreground">Frame authenticity</p>
-                <p className="text-2xl font-mono font-semibold">
-                  {score ? `${(score.authenticity * 100).toFixed(0)}%` : "—"}
-                </p>
-              </div>
               <div className="rounded-md bg-muted/40 p-3">
                 <p className="text-[10px] uppercase text-muted-foreground">Face detected</p>
                 <p className="font-medium">
@@ -580,9 +587,49 @@ export function LiveSessionRoom({
                 <p className="text-[10px] uppercase text-muted-foreground">Frames received</p>
                 <p className="font-mono">{score?.framesProcessedTotal ?? previewCount}</p>
               </div>
+              {/* Fully-AI-generated-face branch — same unvalidated checkpoint as the
+                  static upload path's "Fully AI-Generated Face" meter. Shown with the
+                  same "Not Sure" mid-range band rather than a confident Low/High label
+                  this model can't back up (see cases/[id]/page.tsx's DetectionMeter). */}
+              <div className="rounded-md bg-muted/40 p-3 col-span-2">
+                <p className="text-[10px] uppercase text-muted-foreground">
+                  Fully AI-generated face (rolling)
+                </p>
+                {(() => {
+                  const v = score?.rollingSynthetic;
+                  if (typeof v !== "number") {
+                    return <p className="text-sm font-medium text-muted-foreground">Not available</p>;
+                  }
+                  const pct = Math.round(v * 1000) / 10;
+                  const inconclusive = v >= 0.35 && v <= 0.65;
+                  const color = inconclusive
+                    ? "text-sky-500"
+                    : pct >= 70
+                    ? "text-red-500"
+                    : pct >= 40
+                    ? "text-amber-500"
+                    : "text-emerald-500";
+                  const label = inconclusive
+                    ? "Not Sure"
+                    : pct >= 70
+                    ? "High"
+                    : pct >= 40
+                    ? "Medium"
+                    : "Low";
+                  return (
+                    <p className={cn("text-2xl font-mono font-semibold", color)}>
+                      {pct}% <span className="text-xs font-sans font-normal">({label})</span>
+                    </p>
+                  );
+                })()}
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  A separate, early-stage check. It does not affect the risk badge above.
+                </p>
+              </div>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              HIGH-RISK if rolling authenticity &lt; 35%.
+              The risk badge above turns HIGH-RISK only when "Authenticity" (the big number
+              at the top) drops below 35%. Nothing else on this screen changes that badge.
             </p>
           </CardContent>
         </Card>

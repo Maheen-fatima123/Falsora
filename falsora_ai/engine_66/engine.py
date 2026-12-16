@@ -86,7 +86,7 @@ class ForgeryEngine:
         tampering_model: Same idea, for ``tampering_cnn_best.pt``.
         face_detector: Anything satisfying :class:`FaceDetector`. Defaults to
             :class:`MTCNNDetector`.
-        synthetic_detector: Branch C (``dima806/deepfake_vs_real_image_detection``,
+        synthetic_detector: Branch C (``Organika/sdxl-detector``,
             see ``engine_66/synthetic/model.py``). Defaults to constructing a
             real :class:`SyntheticFaceDetector`; if it cannot be loaded
             (``transformers`` missing, or first-run download failed),
@@ -189,7 +189,7 @@ class ForgeryEngine:
         return signal, face
 
     def _run_synthetic(self, image: np.ndarray) -> SyntheticSignal | None:
-        """Branch C (``dima806/deepfake_vs_real_image_detection``). ``None``
+        """Branch C (``Organika/sdxl-detector``). ``None``
         when the branch is disabled (model not loaded) — never raises.
 
         Deliberately takes the **whole, uncropped** frame, not the tight

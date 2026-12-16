@@ -20,6 +20,7 @@ import { autoAssignReviewer } from "../utils/autoAssign";
 import { accessModeForAuthorRole } from "../utils/caseAccess";
 import {
   mediaFile,
+  originalMediaFile,
   publishEvidenceFile,
   publishExplanationArtifacts,
 } from "../utils/evidenceAssets";
@@ -271,6 +272,14 @@ async function loadInputs(job: Job) {
   const file = mediaFile(mediaRef.storageUrl);
   if (!file || !fs.existsSync(file)) throw new Error("The evidence file is missing on this server.");
 
+  // Real original bytes for ELA (see falsora_ai/engine_66/tampering/ela.py):
+  // `file` above is core-api's own re-encoded JPEG, which already erased the
+  // upload's real compression history. Missing on pre-fix assets — ELA then
+  // falls back to the processed copy, same as before this fix.
+  const originalFile = originalMediaFile(mediaRef.storageUrl);
+  const originalBuffer =
+    originalFile && fs.existsSync(originalFile) ? fs.readFileSync(originalFile) : null;
+
   const exif = mediaRef.sourceMetadata?.exifJson as Record<string, unknown> | null | undefined;
   const integrity = analyzeSourceIntegrity(exif ?? {});
   const exifFlags: string[] = [];
@@ -304,6 +313,7 @@ async function loadInputs(job: Job) {
 
   return {
     buffer: fs.readFileSync(file),
+    originalBuffer,
     fileName: path.basename(file),
     exifFlags,
     integrityScore: mediaRef.sourceMetadata?.integrityScore ?? null,
@@ -335,6 +345,17 @@ const BRANCH_WEIGHT: Record<string, number> = {
 // branch is still treated as ordinary noise and left to the weighted average.
 const ALARM_THRESHOLD = 0.7;
 
+// Only branches with an in-repo measured benchmark (MODEL_CARD.md: deepfake
+// video_auc=0.987, tampering image_auc=0.878) are allowed to trigger the
+// loud-alarm floor above. AI_GENERATED uses a third-party checkpoint with no
+// benchmark against this project's own data and a confirmed real-world
+// false-positive (a genuine photo scored 99.2% "fully AI-generated" during
+// manual testing, 2026-12-16) — letting it single-handedly force the whole
+// case's score up would mean one unvalidated branch can override two
+// validated branches that both correctly read low. It still feeds the
+// weighted average below (BRANCH_WEIGHT), it just can't act as the floor.
+const ALARM_ELIGIBLE_BRANCHES = new Set(["DEEPFAKE", "TAMPERING"]);
+
 /**
  * Fuses whichever branches ran into one score, weighted by each branch's own
  * measured reliability (see BRANCH_WEIGHT) instead of blindly taking
@@ -350,7 +371,10 @@ const ALARM_THRESHOLD = 0.7;
  * case) must not be allowed to average away a third branch's strong,
  * specific catch. The floor only engages above ALARM_THRESHOLD, so it can't
  * reopen issue #19 — a merely elevated-but-not-confident single branch still
- * just feeds the weighted average like before.
+ * just feeds the weighted average like before. Only ALARM_ELIGIBLE_BRANCHES
+ * can trigger the floor (see its comment) — AI_GENERATED can still win
+ * `manipulationType` for display and still feeds the weighted average, but
+ * cannot unilaterally force the fused score up on its own.
  */
 function readScores(analysis: ForgeryAnalysis | null) {
   const fr = analysis?.forgery_result;
@@ -370,6 +394,7 @@ function readScores(analysis: ForgeryAnalysis | null) {
   const [firstLabel, firstValue] = present[0]!;
   let manipulationType = firstLabel;
   let maxValue = firstValue;
+  let alarmMax = ALARM_ELIGIBLE_BRANCHES.has(firstLabel) ? firstValue : -Infinity;
   let weightedSum = 0;
   let weightTotal = 0;
   for (const [label, value] of present) {
@@ -377,17 +402,20 @@ function readScores(analysis: ForgeryAnalysis | null) {
       manipulationType = label;
       maxValue = value;
     }
+    if (ALARM_ELIGIBLE_BRANCHES.has(label) && value > alarmMax) {
+      alarmMax = value;
+    }
     const weight = BRANCH_WEIGHT[label] ?? 0.3;
     weightedSum += value * weight;
     weightTotal += weight;
   }
   let score = weightedSum / weightTotal;
 
-  // Loud-alarm floor: a confident single branch can raise the fused score,
-  // never lower it — it only protects against dilution, it never overrides
-  // a higher weighted score from multiple agreeing branches.
-  if (maxValue >= ALARM_THRESHOLD && score < maxValue) {
-    score = maxValue;
+  // Loud-alarm floor: a confident single *validated* branch can raise the
+  // fused score, never lower it — it only protects against dilution, it
+  // never overrides a higher weighted score from multiple agreeing branches.
+  if (alarmMax >= ALARM_THRESHOLD && score < alarmMax) {
+    score = alarmMax;
   }
 
   return { score, manipulationType, available: true };
@@ -400,7 +428,14 @@ async function runAttempt(job: Job, token: string, signal: AbortSignal): Promise
   const input = await loadInputs(job);
 
   await updateOwned(job.id, token, { stage: "FORGERY" });
-  const ai = await analyzeForgery(input.buffer, input.fileName, job.mediaRef.fileType, caseId, signal);
+  const ai = await analyzeForgery(
+    input.buffer,
+    input.fileName,
+    job.mediaRef.fileType,
+    caseId,
+    signal,
+    input.originalBuffer
+  );
   signal.throwIfAborted();
   if (!ai.ok && ai.retryable && job.attempts < MAX_ATTEMPTS) throw new RetryableError(ai.reason);
   const analysis = ai.ok ? ai.analysis : null;

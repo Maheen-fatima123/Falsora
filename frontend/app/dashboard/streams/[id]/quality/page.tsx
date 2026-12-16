@@ -397,6 +397,25 @@ export default function StreamMonitorPage() {
           </CardContent>
         </Card>
       )}
+
+      {!live && summary.samples === 0 && (
+        <Card>
+          <CardContent className="flex flex-col gap-2 pt-6 text-sm text-muted-foreground">
+            <p>
+              This page tracks camera quality (brightness, sharpness, bitrate…), which is only
+              measured while this quality page's own camera is running. None was captured for
+              this session.
+            </p>
+            <p>
+              For the authenticity/detection results, see{" "}
+              <Link href={`/dashboard/streams/${id}`} className="font-medium text-primary hover:underline">
+                the session record
+              </Link>
+              .
+            </p>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

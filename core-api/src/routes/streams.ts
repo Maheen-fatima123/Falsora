@@ -151,6 +151,13 @@ router.get(
         include: {
           caseRef: true,
           rollingScores: { orderBy: { windowEnd: "desc" }, take: 20 },
+          // Only populated when recordEnabled was set at session start —
+          // see handleFrame() in ws/liveSession.ts.
+          frames: {
+            where: { imagePath: { not: null } },
+            orderBy: { frameTs: "asc" },
+            select: { id: true, frameTs: true, imagePath: true, forgeryScore: true },
+          },
         },
       });
       if (!session) {
@@ -182,7 +189,11 @@ router.post(
   requirePermission("streams:start"),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { title, mode } = req.body as { title?: string; mode?: "self" | "invite" };
+      const { title, mode, record } = req.body as {
+        title?: string;
+        mode?: "self" | "invite";
+        record?: boolean;
+      };
       const sessionTitle =
         (title && String(title).trim()) ||
         "Live Webcam Session - " + new Date().toLocaleTimeString();
@@ -210,6 +221,7 @@ router.post(
           hostId: userId,
           inviteToken,
           status: "ACTIVE",
+          recordEnabled: record === true,
         },
         include: { caseRef: true },
       });
@@ -301,7 +313,17 @@ router.post(
 
       await notifySessionEnded(id);
 
-      return res.json({ success: true, data: session });
+      return res.json({
+        success: true,
+        data: {
+          ...session,
+          // Fully-AI-generated-face branch over the session, display-only —
+          // never folded into riskLevel/trustScore above, same reasoning as
+          // ALARM_ELIGIBLE_BRANCHES in verificationPipeline.ts (unvalidated
+          // checkpoint, confirmed false-positive on real photos).
+          finalSyntheticScore: lastRoll?.avgSynthetic ?? null,
+        },
+      });
     } catch (error) {
       console.error("Error ending stream:", error);
       return res.status(500).json({ success: false, message: "Failed to end stream session." });

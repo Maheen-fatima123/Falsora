@@ -1047,6 +1047,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
 
         if (hit && ownsExisting && existingCase) {
           safeUnlink(preprocess.processedPath);
+          safeUnlink(preprocess.originalPath);
 
           return res.status(200).json({
             success: true,
@@ -1268,6 +1269,7 @@ router.post("/upload", (req: Request, res: Response, next) => {
       enqueueVerification(job.id);
     } catch (dbErr) {
       safeUnlink(preprocess.processedPath);
+      safeUnlink(preprocess.originalPath);
       console.error(
         "DB error creating case — not using memory fallback for authenticated uploads:",
         dbErr

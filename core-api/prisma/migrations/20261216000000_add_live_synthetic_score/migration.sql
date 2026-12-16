@@ -1,0 +1,2 @@
+ALTER TABLE "stream_frames" ADD COLUMN IF NOT EXISTS "synthetic_score" DOUBLE PRECISION;
+ALTER TABLE "rolling_scores" ADD COLUMN IF NOT EXISTS "avg_synthetic" DOUBLE PRECISION;

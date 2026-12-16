@@ -19,6 +19,22 @@ export function mediaFile(url: string): string | null {
   return null;
 }
 
+/**
+ * The untouched original upload bytes for a media asset, persisted by
+ * preprocessImage.ts alongside the processed JPEG under a matching stem
+ * (`processed-<stem>.jpg` / `original-<stem>.orig`). Lets the forgery
+ * pipeline run ELA against the real original — not core-api's own
+ * re-encoded copy — without a DB column: the stem already lives in
+ * MediaAsset.storageUrl. Returns null for pre-fix assets that only ever
+ * had the processed file.
+ */
+export function originalMediaFile(storageUrl: string): string | null {
+  const base = path.basename(storageUrl);
+  if (!base.startsWith("processed-")) return null;
+  const stem = base.slice("processed-".length).replace(/\.jpg$/, "");
+  return mediaFile(`/uploads/original-${stem}.orig`);
+}
+
 function ensureEvidenceDir(): void {
   if (!fs.existsSync(evidenceDir)) {
     fs.mkdirSync(evidenceDir, { recursive: true });

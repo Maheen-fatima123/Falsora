@@ -71,7 +71,7 @@ demo = [
     "flask>=3.0",
 ]
 # Branch C (engine_66/synthetic/) — fully-synthetic-face detector using the
-# dima806/deepfake_vs_real_image_detection ViT from the Hugging Face Hub.
+# Organika/sdxl-detector Swin model from the Hugging Face Hub.
 # ForgeryEngine degrades gracefully (synthetic=None) when this extra isn't
 # installed, see engine_66/engine.py.
 synthetic = [

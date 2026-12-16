@@ -34,6 +34,12 @@ export type LiveScoreMessage = {
   frameIndex: number;
   authenticity: number;
   probabilityFake: number;
+  // Fully-AI-generated-face branch — unvalidated, no in-repo benchmark, and
+  // a confirmed false-positive on real photos (see core-api's liveFrame.ts).
+  // null until a face has been seen on this session or if the branch isn't
+  // loaded on the ai-engine process — never a guessed 0/0.5.
+  probabilitySynthetic: number | null;
+  rollingSynthetic: number | null;
   faceDetected: boolean;
   latencyMs: number;
   rollingAuthenticity: number;

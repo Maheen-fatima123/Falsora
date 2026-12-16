@@ -10,6 +10,10 @@ export interface LiveFrameResult {
     session_id: string;
     frame_index: number;
     probability_fake: number;
+    // null when no face was detected or the branch isn't loaded on the
+    // ai-engine process — same unvalidated, no-in-repo-benchmark branch as
+    // the static path's synthetic signal, never a guessed 0/0.5.
+    probability_synthetic: number | null;
     authenticity: number;
     face_detected: boolean;
     latency_ms: number;
@@ -18,6 +22,10 @@ export interface LiveFrameResult {
   rolling: {
     session_id: string;
     rolling_authenticity: number;
+    // Mean of whatever buffered frames have probability_synthetic; null
+    // when none do. Display-only — never drives risk_state/alert_triggered,
+    // same reasoning as ALARM_ELIGIBLE_BRANCHES in verificationPipeline.ts.
+    rolling_synthetic: number | null;
     frames_in_buffer: number;
     buffer_capacity: number;
     frames_processed_total: number;
