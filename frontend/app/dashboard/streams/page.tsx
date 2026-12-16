@@ -28,7 +28,7 @@ type StreamRow = {
   startedAt: string;
   hostId: string;
   inviteUrl?: string | null;
-  caseRef?: { title?: string; status?: string; assignedTo?: string | null };
+  caseRef?: { id?: string; title?: string; status?: string; assignedTo?: string | null };
 };
 
 export default function StreamsPage() {
@@ -165,16 +165,29 @@ export default function StreamsPage() {
                     <p className="text-[11px] text-muted-foreground font-mono mt-0.5 truncate">
                       Started: {new Date(stream.startedAt).toLocaleString()}
                     </p>
-                    <Link
-                      href={
-                        stream.status === "ACTIVE"
-                          ? `/dashboard/streams/${stream.id}`
-                          : `/dashboard/streams/${stream.id}/quality`
-                      }
-                      className="mt-2 inline-block text-xs font-medium text-primary hover:underline"
-                    >
-                      {stream.status === "ACTIVE" ? "Open live monitor" : "View quality report"}
-                    </Link>
+                    <div className="mt-2 flex flex-col gap-1">
+                      {stream.caseRef?.id && (
+                        <Link
+                          href={`/dashboard/cases/${stream.caseRef.id}`}
+                          className="text-xs font-medium text-primary hover:underline"
+                        >
+                          Open session case
+                        </Link>
+                      )}
+                      <Link
+                        href={
+                          stream.status === "ACTIVE"
+                            ? `/dashboard/streams/${stream.id}`
+                            : `/dashboard/streams/${stream.id}/quality`
+                        }
+                        className="text-xs font-medium text-primary hover:underline"
+                      >
+                        {stream.status === "ACTIVE" ? "Open live monitor" : "Open camera quality report"}
+                      </Link>
+                      <p className="text-[11px] leading-snug text-muted-foreground">
+                        Session case is the face result. Camera quality is the webcam.
+                      </p>
+                    </div>
                   </div>
                   {canStart && (
                     <Button

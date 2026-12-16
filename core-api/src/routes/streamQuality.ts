@@ -205,6 +205,7 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
       data: {
         session: {
           id: session.id,
+          caseId: session.caseId,
           title: session.caseRef.title,
           status: session.status,
           startedAt: session.startedAt,

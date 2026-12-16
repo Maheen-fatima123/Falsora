@@ -56,9 +56,14 @@ export default function RegisterPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, email: trimmedEmail, password, roleName: "User" }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Registration failed");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(
+          data?.error ||
+            (res.status === 503
+              ? "The account service is unavailable. Try again in a moment."
+              : "Could not create the account. Try again.")
+        );
       }
 
       // Auto-login after signup
