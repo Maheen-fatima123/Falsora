@@ -46,6 +46,7 @@ export type QualityResult = {
 export type QualityReport = {
   session: {
     id: string;
+    caseId: string;
     title: string;
     status: string;
     startedAt: string;
@@ -128,8 +129,16 @@ export async function readNetwork(
   previous: NetworkTotals | null
 ): Promise<{ totals: NetworkTotals; bitrateKbps: number | null; packetLossPct: number | null }> {
   const totals: NetworkTotals = { at: performance.now(), bytes: 0, packets: 0, lost: 0 };
-  (await pc.getStats()).forEach((s) => {
-    if (s.kind !== "video") return;
+  (await pc.getStats()).forEach((report) => {
+    const s = report as RTCStats & {
+      kind?: string;
+      mediaType?: string;
+      bytesSent?: number;
+      packetsSent?: number;
+      packetsLost?: number;
+    };
+    const kind = s.kind ?? s.mediaType;
+    if (kind !== "video") return;
     if (s.type === "outbound-rtp") {
       totals.bytes += s.bytesSent ?? 0;
       totals.packets += s.packetsSent ?? 0;

@@ -23,7 +23,7 @@ export default function StreamDetailPage() {
     status: string;
     hostId: string;
     inviteUrl?: string | null;
-    caseRef?: { title?: string };
+    caseRef?: { id?: string; title?: string };
   } | null>(null);
 
   const user = readStoredUser();
@@ -82,6 +82,14 @@ export default function StreamDetailPage() {
       >
         <ArrowLeft className="h-4 w-4 mr-1" /> All live sessions
       </Link>
+      {session.caseRef?.id && (
+        <Link
+          href={`/dashboard/cases/${session.caseRef.id}`}
+          className="w-fit text-sm font-medium text-primary hover:underline"
+        >
+          Open session case
+        </Link>
+      )}
 
       {roomMode === "observe" && (
         <p className="text-xs text-muted-foreground">
@@ -96,6 +104,7 @@ export default function StreamDetailPage() {
         inviteUrl={session.inviteUrl}
         mode={roomMode}
         canEnd={Boolean(isHost || isAdmin)}
+        recordQuality={isHost}
         onEnded={() => router.push("/dashboard/streams")}
       />
     </div>

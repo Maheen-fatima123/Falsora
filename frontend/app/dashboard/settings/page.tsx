@@ -205,8 +205,8 @@ export default function SettingsPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (data?.success) {
         const msg = `${newAccountRole} account created successfully!`;
         setProvisionMsg({ type: "success", text: msg });
         toast.success(msg);
@@ -216,7 +216,7 @@ export default function SettingsPage() {
         setIsCreateModalOpen(false);
         fetchAccounts();
       } else {
-        throw new Error(data.error || "Failed to create account");
+        throw new Error(data?.error || "Failed to create account");
       }
     } catch (err: any) {
       setProvisionMsg({ type: "error", text: err.message });

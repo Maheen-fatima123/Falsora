@@ -5,6 +5,7 @@ import { prisma } from "../db";
 import { logAuthActivity } from "../utils/authActivity";
 import { issueCsrfCookie, loadPermissionsForRole, requireAuth, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { permissionsForRole } from "../rbac/permissions";
+import { checkEmailCanReceiveMail, registrationError } from "../utils/emailAddress";
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || "super-secret-key-change-in-prod";
@@ -412,6 +413,11 @@ router.post("/register", async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: "Enter a valid email address" });
     }
 
+    const deliverable = await checkEmailCanReceiveMail(email);
+    if (!deliverable.ok) {
+      return res.status(deliverable.status).json({ success: false, error: deliverable.error });
+    }
+
     const passwordError = passwordComplexityError(password);
     if (passwordError) {
       return res.status(400).json({ success: false, error: passwordError });
@@ -494,7 +500,8 @@ router.post("/register", async (req: Request, res: Response) => {
     });
   } catch (error) {
     console.error("Registration error:", error);
-    return res.status(500).json({ success: false, error: "Failed to create user account" });
+    const failure = registrationError(error);
+    return res.status(failure.status).json({ success: false, error: failure.error });
   }
 });
 

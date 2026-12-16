@@ -14,6 +14,9 @@ import {
 } from "@/lib/liveWs";
 import { fetchApi } from "@/lib/api";
 import { stopMediaStream } from "@/lib/mediaStream";
+import { readNetwork, type NetworkTotals } from "@/lib/stream-quality";
+import { useStreamQuality } from "@/hooks/use-stream-quality";
+import { startVideoLoopback } from "@/lib/webrtc-stats";
 
 type Props = {
   sessionId: string;
@@ -28,6 +31,8 @@ type Props = {
   deferStart?: boolean;
   /** Stream opened by parent (invite Join). Room takes ownership and will stop it. */
   initialStream?: MediaStream | null;
+  /** Host only. Saves a camera check about every 2 seconds. */
+  recordQuality?: boolean;
 };
 
 function trackLive(stream: MediaStream | null | undefined): boolean {
@@ -48,6 +53,7 @@ export function LiveSessionRoom({
   onCameraStopped,
   deferStart = false,
   initialStream = null,
+  recordQuality = false,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -55,6 +61,9 @@ export function LiveSessionRoom({
   const frameIndexRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const peerRef = useRef<RTCPeerConnection | null>(null);
+  const stopPeerRef = useRef<(() => void) | null>(null);
+  const networkRef = useRef<NetworkTotals | null>(null);
   /** Once true, never re-attach camera (blocks layout-effect resurrect). */
   const cameraKilledRef = useRef(false);
   const onCameraStoppedRef = useRef(onCameraStopped);
@@ -78,6 +87,22 @@ export function LiveSessionRoom({
   const [cameraOn, setCameraOn] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewCount, setPreviewCount] = useState(0);
+  const [network, setNetwork] = useState<{
+    bitrateKbps: number | null;
+    packetLossPct: number | null;
+  }>({ bitrateKbps: null, packetLossPct: null });
+  const [qualityPeer, setQualityPeer] = useState<RTCPeerConnection | null>(null);
+  const qualityOkRef = useRef(true);
+
+  useStreamQuality({
+    sessionId,
+    videoRef,
+    active: recordQuality && cameraOn,
+    peerConnection: qualityPeer,
+    onSample: (result) => {
+      qualityOkRef.current = result.qualityOk;
+    },
+  });
 
   function clearTimer() {
     if (timerRef.current) {
@@ -87,8 +112,19 @@ export function LiveSessionRoom({
   }
 
   /** Hard-release camera — always stop tracks (including invite initialStream). */
+  function stopPeer() {
+    stopPeerRef.current?.();
+    stopPeerRef.current = null;
+    peerRef.current = null;
+    networkRef.current = null;
+    setQualityPeer(null);
+    qualityOkRef.current = true;
+    setNetwork({ bitrateKbps: null, packetLossPct: null });
+  }
+
   function killCamera() {
     clearTimer();
+    stopPeer();
     cameraKilledRef.current = true;
 
     const active = streamRef.current;
@@ -151,7 +187,7 @@ export function LiveSessionRoom({
           type: "frame",
           frameIndex: idx,
           data: dataUrl,
-          qualityOk: true,
+          qualityOk: qualityOkRef.current,
         })
       );
     }, 1000);
@@ -170,6 +206,18 @@ export function LiveSessionRoom({
     bindVideo(stream);
     startCaptureLoop();
     setCameraOn(trackLive(stream));
+    try {
+      const loop = await startVideoLoopback(stream);
+      if (cameraKilledRef.current || streamRef.current !== stream) {
+        loop.stop();
+        return;
+      }
+      stopPeerRef.current = loop.stop;
+      peerRef.current = loop.sender;
+      setQualityPeer(loop.sender);
+    } catch {
+      setError((prev) => prev || "Camera is on, but WebRTC stats could not start.");
+    }
   }
 
   async function openCameraOwned() {
@@ -362,6 +410,32 @@ export function LiveSessionRoom({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, shouldDefer, mode, hasInitialStream]);
+
+  useEffect(() => {
+    if (!cameraOn) return;
+    let stopped = false;
+    const tick = async () => {
+      const pc = peerRef.current;
+      if (!pc || stopped) return;
+      try {
+        const reading = await readNetwork(pc, networkRef.current);
+        if (stopped) return;
+        networkRef.current = reading.totals;
+        setNetwork({
+          bitrateKbps: reading.bitrateKbps,
+          packetLossPct: reading.packetLossPct,
+        });
+      } catch {
+        networkRef.current = null;
+      }
+    };
+    const timer = setInterval(() => void tick(), 2000);
+    void tick();
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [cameraOn]);
 
   useEffect(() => {
     const hardStop = () => {
@@ -580,6 +654,22 @@ export function LiveSessionRoom({
                 <p className="text-[10px] uppercase text-muted-foreground">Frames received</p>
                 <p className="font-mono">{score?.framesProcessedTotal ?? previewCount}</p>
               </div>
+              {mode === "publish" && (
+                <>
+                  <div className="rounded-md bg-muted/40 p-3">
+                    <p className="text-[10px] uppercase text-muted-foreground">Bitrate</p>
+                    <p className="font-mono font-semibold">
+                      {network.bitrateKbps == null ? "—" : `${network.bitrateKbps.toFixed(0)} kbps`}
+                    </p>
+                  </div>
+                  <div className="rounded-md bg-muted/40 p-3">
+                    <p className="text-[10px] uppercase text-muted-foreground">Packet loss</p>
+                    <p className="font-mono font-semibold">
+                      {network.packetLossPct == null ? "—" : `${network.packetLossPct.toFixed(1)}%`}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
             <p className="text-[11px] text-muted-foreground">
               HIGH-RISK if rolling authenticity &lt; 35%.
