@@ -88,8 +88,8 @@ export default function DashboardLayout({
     }
     if (pathname.endsWith("/quality")) {
       return {
-        title: "Live Monitor",
-        subtitle: "Camera and connection quality for this session.",
+        title: "Camera quality",
+        subtitle: "Webcam and connection for this session.",
       };
     }
     if (pathname.startsWith("/dashboard/streams/")) {

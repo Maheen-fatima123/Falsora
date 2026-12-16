@@ -298,6 +298,60 @@ router.get("/", async (req: AuthenticatedRequest, res: Response) => {
   }
 });
 
+/** Bucket live frame scores so the case page can draw a real chart. */
+function downsample(values: number[], buckets: number): number[] {
+  if (values.length <= buckets) return values;
+  const out: number[] = [];
+  const size = values.length / buckets;
+  for (let i = 0; i < buckets; i++) {
+    const slice = values.slice(Math.floor(i * size), Math.floor((i + 1) * size));
+    const sum = slice.reduce((total, value) => total + value, 0);
+    out.push(slice.length ? sum / slice.length : 0);
+  }
+  return out;
+}
+
+/** Scores saved while a webcam session was running. Null when this case has no live session. */
+async function liveDetectionFor(caseId: string) {
+  const sessions = await prisma.streamSession.count({ where: { caseId } });
+  if (!sessions) return null;
+
+  const [frames, rolls, flaggedWindows, seriesRows] = await Promise.all([
+    prisma.streamFrame.aggregate({
+      where: { sessionRef: { caseId } },
+      _avg: { forgeryScore: true },
+      _max: { forgeryScore: true },
+      _count: { _all: true },
+    }),
+    prisma.rollingScore.aggregate({
+      where: { sessionRef: { caseId } },
+      _avg: { avgScore: true },
+      _count: { _all: true },
+    }),
+    prisma.rollingScore.count({ where: { sessionRef: { caseId }, flagged: true } }),
+    prisma.streamFrame.findMany({
+      where: { sessionRef: { caseId }, forgeryScore: { not: null } },
+      orderBy: { frameTs: "asc" },
+      select: { forgeryScore: true },
+      take: 400,
+    }),
+  ]);
+
+  const scores = seriesRows
+    .map((row) => row.forgeryScore)
+    .filter((score): score is number => typeof score === "number");
+
+  return {
+    frames: frames._count._all,
+    averageFake: frames._avg.forgeryScore,
+    peakFake: frames._max.forgeryScore,
+    rollingAuthenticity: rolls._avg.avgScore,
+    windows: rolls._count._all,
+    flaggedWindows,
+    series: downsample(scores, 48),
+  };
+}
+
 /**
  * GET /api/cases/:id
  * Fetch single case details with evidence, SHA-256 hash & EXIF metadata.
@@ -390,6 +444,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
     }
 
     const accessMode = accessModeForAuthorRole(dbCase.author?.role?.name);
+    const liveDetection = await liveDetectionFor(dbCase.id);
     const latestVerdict = dbCase.verdicts[0] || null;
     // The 6.8 explanation must stay visible after a reviewer adds their verdict
     const engineVerdict =
@@ -511,6 +566,7 @@ router.get("/:id", async (req: AuthenticatedRequest, res: Response) => {
               faceDetected: rawOutput?.face_detected ?? null,
             }
           : null,
+        liveDetection,
       },
     });
   } catch (error) {

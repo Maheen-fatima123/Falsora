@@ -198,6 +198,8 @@ export default function CaseDetailPage() {
         const jobBusy =
           job &&
           (job.status === "PROCESSING" || job.status === "PENDING");
+        const liveOnly =
+          resData.data.liveDetection && !resData.data.forgery && !resData.data.mediaUrl;
 
         if (status === "Analyzing" || jobBusy) {
           postCompletePolls = 0;
@@ -206,8 +208,9 @@ export default function CaseDetailPage() {
           return;
         }
 
-        // Status done but scores not in the payload yet — keep polling briefly
-        if (!hasForgery && status !== "Archived" && postCompletePolls < 12) {
+        // Status done but image scores not in the payload yet — keep polling briefly.
+        // A finished webcam case never gets those image scores.
+        if (!hasForgery && !liveOnly && status !== "Archived" && postCompletePolls < 12) {
           postCompletePolls += 1;
           setAwaitingResults(true);
           if (!poll) poll = setInterval(fetchCase, 1500);
@@ -878,31 +881,24 @@ export default function CaseDetailPage() {
               {/* Placeholder when no media yet */}
               <div className="absolute inset-0 bg-gradient-to-tr from-slate-950 via-slate-900 to-indigo-950 flex flex-col items-center justify-center p-6 text-center z-0">
                 {!caseDetails?.mediaUrl && (
-                  <>
-                    <p className="text-muted-foreground/60 text-xs font-mono mb-2">
-                      [ MEDIA VIEWPORT — MODE:{" "}
-                      <span className="text-primary font-bold uppercase">
-                        {activeViewMode}
-                      </span>{" "}
-                      ]
-                    </p>
-                    <div className="text-slate-400 text-sm max-w-sm">
-                      {activeViewMode === "rgb" && "Viewing raw RGB image."}
-                      {activeViewMode === "ela" &&
-                        "Error-level preview (compression / resave cues)."}
-                      {activeViewMode === "bbox" &&
-                        "Face detection region overlay."}
-                      {activeViewMode === "gradcam" &&
-                        "Grad-CAM overlay — regions that drove the deepfake score."}
-                      {activeViewMode === "heatmap" &&
-                        "Raw Grad-CAM heatmap (no original image underneath)."}
-                    </div>
-                  </>
+                  <div className="text-slate-400 text-sm max-w-sm">
+                    {caseDetails?.liveDetection
+                      ? "Live camera session. There is no still image. The face score is in the breakdown."
+                      : activeViewMode === "rgb"
+                        ? "Viewing raw RGB image."
+                        : activeViewMode === "ela"
+                          ? "Error-level preview (compression / resave cues)."
+                          : activeViewMode === "bbox"
+                            ? "Face detection region overlay."
+                            : activeViewMode === "gradcam"
+                              ? "Grad-CAM overlay — regions that drove the deepfake score."
+                              : "Raw Grad-CAM heatmap (no original image underneath)."}
+                  </div>
                 )}
               </div>
 
               {/* Viewport Play Controls (Hidden for static images) */}
-              {caseDetails?.format?.includes("video") && (
+              {caseDetails?.mediaUrl && caseDetails?.format?.includes("video") && (
                 <div className="absolute bottom-0 inset-x-0 bg-slate-950/80 backdrop-blur border-t border-white/10 p-3 flex items-center justify-between text-white z-20">
                   <div className="flex items-center gap-2">
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-white hover:text-primary cursor-pointer" onClick={() => setCurrentFrame(Math.max(1, currentFrame - 1))}>
@@ -933,7 +929,37 @@ export default function CaseDetailPage() {
           </Card>
 
           {/* Anomaly Timeline Chart (Hidden for static images) */}
-          {caseDetails?.format?.includes("video") && (
+          {Array.isArray(caseDetails?.liveDetection?.series) &&
+            caseDetails.liveDetection.series.length > 0 && (
+            <Card className="bg-background/60 backdrop-blur border-border/50">
+              <CardHeader className="py-3 px-4 border-b border-border/50">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-primary" /> Live frame scores
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4">
+                <div className="h-28 flex items-end gap-1 border-b border-border/50 pb-2">
+                  {caseDetails.liveDetection.series.map((fake: number, idx: number) => {
+                    const height = Math.max(4, Math.min(100, Math.round(fake * 100)));
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex-1 rounded-t-xs ${
+                          height >= 70 ? "bg-red-500/80" : "bg-primary/40"
+                        }`}
+                        style={{ height: `${height}%` }}
+                        title={`Fake ${height}%`}
+                      />
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[10px] text-muted-foreground">
+                  Bar height is how fake each part of the session looked. Taller is more fake.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+          {caseDetails?.mediaUrl && caseDetails?.format?.includes("video") && (
             <Card className="bg-background/60 backdrop-blur border-border/50">
               <CardHeader className="py-3 px-4 flex flex-row items-center justify-between border-b border-border/50">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
@@ -977,7 +1003,11 @@ export default function CaseDetailPage() {
               <CardTitle className="text-base font-semibold flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 text-red-500" /> AI Detection Breakdown
               </CardTitle>
-              <CardDescription className="text-xs">Model ensemble evaluation results</CardDescription>
+              <CardDescription className="text-xs">
+                {caseDetails?.liveDetection && !caseDetails?.forgery
+                  ? "Live camera. Each frame scored by the face model."
+                  : "Model ensemble evaluation results"}
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 pt-1">
               
@@ -1002,6 +1032,38 @@ export default function CaseDetailPage() {
                     </span>
                   </div>
                 </div>
+              ) : caseDetails?.liveDetection && !caseDetails?.forgery ? (
+                <>
+                  <DetectionMeter
+                    label="Live deepfake"
+                    score={caseDetails.liveDetection.averageFake}
+                    naLabel="No frames scored"
+                  />
+                  <dl className="grid grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <dt className="text-muted-foreground">Frames</dt>
+                      <dd className="font-mono font-semibold">{caseDetails.liveDetection.frames}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">Peak fake</dt>
+                      <dd className="font-mono font-semibold">
+                        {typeof caseDetails.liveDetection.peakFake === "number"
+                          ? `${Math.round(caseDetails.liveDetection.peakFake * 100)}%`
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">Flagged</dt>
+                      <dd className="font-mono font-semibold">
+                        {caseDetails.liveDetection.flaggedWindows}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p className="text-[11px] leading-snug text-muted-foreground">
+                    Higher means the live face model found the frame more fake. Splicing and fully
+                    AI-generated checks run when you upload an image.
+                  </p>
+                </>
               ) : (
                 <>
                   {/* Face Swap Meter — real EfficientNet-B0 deepfake score from ai-engine */}
@@ -1327,6 +1389,10 @@ export default function CaseDetailPage() {
                     </Button>
                   </div>
                 </>
+              ) : caseDetails?.liveDetection ? (
+                <p className="text-muted-foreground leading-relaxed">
+                  The live model scores each camera frame. It does not draw a Grad-CAM image.
+                </p>
               ) : (
                 <p className="text-muted-foreground leading-relaxed">
                   No visual explanation stored for this case. Grad-CAM is generated when the
@@ -1347,7 +1413,11 @@ export default function CaseDetailPage() {
               <div className="flex justify-between py-1.5 border-b border-border/40">
                 <span className="text-muted-foreground">File Name:</span>
                 <span className="font-medium truncate max-w-[180px]">
-                  {caseDetails?.mediaUrl ? caseDetails.mediaUrl.split("/").pop() : "evidence_media.mp4"}
+                  {caseDetails?.mediaUrl
+                    ? caseDetails.mediaUrl.split("/").pop()
+                    : caseDetails?.liveDetection
+                      ? "Live camera"
+                      : "evidence_media.mp4"}
                 </span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-border/40">

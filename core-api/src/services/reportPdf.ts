@@ -212,9 +212,18 @@ export function renderReportPdf(data: ReportData, info: ReportInfo): Promise<Buf
       );
       row(
         "Live deepfake scores",
-        s.rollingScores
-          ? `${s.rollingScores} windows, ${s.flaggedWindows} flagged`
-          : "None recorded. The video was not analysed for manipulation."
+        s.frames
+          ? [
+              `${s.frames} frames`,
+              s.averageFake == null ? null : `average ${Math.round(s.averageFake * 100)}% fake`,
+              s.rollingAuthenticity == null
+                ? null
+                : `rolling authenticity ${Math.round(s.rollingAuthenticity * 100)}%`,
+              `${s.flaggedWindows} of ${s.rollingScores} windows flagged`,
+            ]
+              .filter(Boolean)
+              .join(", ")
+          : "None recorded. The camera frames were not scored."
       );
     }
   }

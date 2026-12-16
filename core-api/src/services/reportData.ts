@@ -64,6 +64,9 @@ export interface ReportData {
     poorSamples: number;
     rollingScores: number;
     flaggedWindows: number;
+    frames: number;
+    averageFake: number | null;
+    rollingAuthenticity: number | null;
   }[];
 }
 
@@ -140,7 +143,7 @@ export async function collectReportData(caseId: string): Promise<ReportData | nu
         orderBy: { startedAt: "asc" },
         include: {
           qualityLogs: { select: { score: true, level: true } },
-          rollingScores: { select: { flagged: true } },
+          rollingScores: { select: { flagged: true, avgScore: true } },
         },
       },
     },
@@ -168,6 +171,17 @@ export async function collectReportData(caseId: string): Promise<ReportData | nu
   const exif = record(asset?.sourceMetadata?.exifJson);
   const integrity = asset ? analyzeSourceIntegrity(exif) : null;
   const created = c.auditLogs.find((l) => l.action === "CREATE_CASE");
+
+  const sessionIds = c.streamSessions.map((s) => s.id);
+  const frameStats = sessionIds.length
+    ? await prisma.streamFrame.groupBy({
+        by: ["sessionId"],
+        where: { sessionId: { in: sessionIds } },
+        _avg: { forgeryScore: true },
+        _count: { _all: true },
+      })
+    : [];
+  const framesBySession = new Map(frameStats.map((row) => [row.sessionId, row]));
 
   const images = await Promise.all([
     loadImage(
@@ -283,17 +297,26 @@ export async function collectReportData(caseId: string): Promise<ReportData | nu
         hashOk: l.hash !== null && l.hash === computeAuditHash(l),
       };
     }),
-    live: c.streamSessions.map((s) => ({
-      startedAt: s.startedAt,
-      endedAt: s.endedAt,
-      status: s.status,
-      samples: s.qualityLogs.length,
-      averageQuality: s.qualityLogs.length
-        ? s.qualityLogs.reduce((sum, q) => sum + q.score, 0) / s.qualityLogs.length
-        : null,
-      poorSamples: s.qualityLogs.filter((q) => q.level === "POOR").length,
-      rollingScores: s.rollingScores.length,
-      flaggedWindows: s.rollingScores.filter((r) => r.flagged).length,
-    })),
+    live: c.streamSessions.map((s) => {
+      const frameRow = framesBySession.get(s.id);
+      const rolls = s.rollingScores;
+      return {
+        startedAt: s.startedAt,
+        endedAt: s.endedAt,
+        status: s.status,
+        samples: s.qualityLogs.length,
+        averageQuality: s.qualityLogs.length
+          ? s.qualityLogs.reduce((sum, q) => sum + q.score, 0) / s.qualityLogs.length
+          : null,
+        poorSamples: s.qualityLogs.filter((q) => q.level === "POOR").length,
+        rollingScores: rolls.length,
+        flaggedWindows: rolls.filter((r) => r.flagged).length,
+        frames: frameRow?._count._all ?? 0,
+        averageFake: frameRow?._avg.forgeryScore ?? null,
+        rollingAuthenticity: rolls.length
+          ? rolls.reduce((sum, r) => sum + r.avgScore, 0) / rolls.length
+          : null,
+      };
+    }),
   };
 }
